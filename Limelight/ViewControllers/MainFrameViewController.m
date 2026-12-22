@@ -250,13 +250,16 @@
     NSString *call = [NSString stringWithFormat:@"(function(){var a=%@; return window.__nnFillCreds ? window.__nnFillCreds(a[0], a[1]) : false;})();", arrStr];
     __weak typeof(self) weakSelf = self;
     [_webView evaluateJavaScript:call completionHandler:^(id result, NSError *error) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil) return;
         BOOL filled = [result boolValue];
         if (filled) {
-            if (weakSelf) weakSelf->_autoFilledCurrentLoad = YES;
-        } else if (retries > 0 && weakSelf != nil) {
+            strongSelf->_autoFilledCurrentLoad = YES;
+        } else if (retries > 0) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if (weakSelf && !weakSelf->_autoFilledCurrentLoad) {
-                    [weakSelf attemptAutofillSavedCredentialsWithRemainingRetries:(retries - 1)];
+                __strong typeof(weakSelf) s2 = weakSelf;
+                if (s2 != nil && !s2->_autoFilledCurrentLoad) {
+                    [s2 attemptAutofillSavedCredentialsWithRemainingRetries:(retries - 1)];
                 }
             });
         }
