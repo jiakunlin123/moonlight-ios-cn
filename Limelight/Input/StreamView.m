@@ -19,6 +19,126 @@
 #import "Utils.h"
 
 #if !TARGET_OS_TV
+@interface NNMagicKeyButton : UIButton
+@property (nonatomic, assign) short vkCode;
+@property (nonatomic, assign) BOOL isModifierKey;
+@property (nonatomic, assign) BOOL isRepeatableKey;
+@property (nonatomic, copy) NSString *mainTitle;
+@property (nonatomic, copy) NSString *shiftSubTitle;
+- (void)applyLightTheme:(BOOL)light activeModifier:(BOOL)active pressed:(BOOL)pressed;
+@end
+
+@implementation NNMagicKeyButton {
+    UIView *_baseWallView;
+    UIView *_faceView;
+    UILabel *_mainLabel;
+    UILabel *_subLabel;
+    BOOL _isPressedVisual;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame mainTitle:(NSString *)title subTitle:(NSString *)subTitle vkCode:(short)vk isModifier:(BOOL)isMod repeatable:(BOOL)repeatable {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+
+    _vkCode = vk;
+    _isModifierKey = isMod;
+    _isRepeatableKey = repeatable;
+    _mainTitle = [title copy];
+    _shiftSubTitle = [subTitle copy];
+    self.clipsToBounds = NO;
+    self.backgroundColor = [UIColor clearColor];
+
+    _baseWallView = [[UIView alloc] initWithFrame:CGRectMake(0, 2.6f, frame.size.width, frame.size.height)];
+    _baseWallView.userInteractionEnabled = NO;
+    _baseWallView.layer.cornerRadius = 7.5f;
+    _baseWallView.layer.cornerCurve = kCACornerCurveContinuous;
+    [self addSubview:_baseWallView];
+
+    _faceView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, frame.size.width, frame.size.height)];
+    _faceView.userInteractionEnabled = NO;
+    _faceView.layer.cornerRadius = 7.5f;
+    _faceView.layer.cornerCurve = kCACornerCurveContinuous;
+    _faceView.layer.borderWidth = 0.85f;
+    [self addSubview:_faceView];
+
+    CGFloat mainFontSize = (title.length > 2) ? 11.0f : ((title.length == 2) ? 12.0f : 14.5f);
+    if (frame.size.height < 24.0f) {
+        mainFontSize = 11.5f;
+    }
+
+    if (subTitle.length > 0) {
+        _subLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 3.0f, frame.size.width, 13.0f)];
+        _subLabel.text = subTitle;
+        _subLabel.textAlignment = NSTextAlignmentCenter;
+        _subLabel.font = [UIFont systemFontOfSize:9.5f weight:UIFontWeightRegular];
+        _subLabel.userInteractionEnabled = NO;
+        [_faceView addSubview:_subLabel];
+
+        _mainLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 15.0f, frame.size.width, frame.size.height - 17.0f)];
+    } else {
+        _mainLabel = [[UILabel alloc] initWithFrame:_faceView.bounds];
+    }
+    _mainLabel.text = title;
+    _mainLabel.textAlignment = NSTextAlignmentCenter;
+    _mainLabel.font = [UIFont systemFontOfSize:mainFontSize weight:UIFontWeightMedium];
+    _mainLabel.userInteractionEnabled = NO;
+    [_faceView addSubview:_mainLabel];
+
+    return self;
+}
+
+- (void)applyLightTheme:(BOOL)light activeModifier:(BOOL)active pressed:(BOOL)pressed {
+    _isPressedVisual = pressed;
+    UIColor *accent = light
+        ? [UIColor colorWithRed:0.0 green:0.478 blue:1.0 alpha:1.0]
+        : [UIColor colorWithRed:0.039 green:0.518 blue:1.0 alpha:1.0];
+
+    UIColor *wallColor;
+    if (active) {
+        wallColor = [UIColor colorWithRed:0.0 green:0.30 blue:0.72 alpha:1.0];
+    } else {
+        wallColor = light
+            ? [UIColor colorWithRed:0.67 green:0.69 blue:0.73 alpha:1.0]
+            : [UIColor colorWithWhite:0.04 alpha:0.96];
+    }
+    _baseWallView.backgroundColor = wallColor;
+    _baseWallView.alpha = pressed ? 0.25f : 1.0f;
+
+    UIColor *faceColor;
+    if (active) {
+        faceColor = accent;
+    } else if (pressed) {
+        faceColor = light
+            ? [UIColor colorWithRed:0.84 green:0.91 blue:1.0 alpha:1.0]
+            : [UIColor colorWithRed:0.16 green:0.35 blue:0.62 alpha:1.0];
+    } else {
+        faceColor = light
+            ? [UIColor colorWithWhite:0.99 alpha:1.0]
+            : [UIColor colorWithRed:0.215 green:0.225 blue:0.25 alpha:1.0];
+    }
+    _faceView.backgroundColor = faceColor;
+    _faceView.layer.borderColor = active
+        ? [UIColor colorWithWhite:1.0 alpha:0.32].CGColor
+        : (light ? [UIColor colorWithWhite:1.0 alpha:0.95].CGColor : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor);
+
+    UIColor *txtColor = active
+        ? [UIColor whiteColor]
+        : (pressed ? accent : (light ? [UIColor colorWithWhite:0.12 alpha:1.0] : [UIColor colorWithWhite:0.94 alpha:1.0]));
+    _mainLabel.textColor = txtColor;
+    _subLabel.textColor = [txtColor colorWithAlphaComponent:0.50f];
+
+    CGAffineTransform targetTransform = pressed ? CGAffineTransformMakeTranslation(0, 2.0f) : CGAffineTransformIdentity;
+    if (pressed) {
+        _faceView.transform = targetTransform;
+    } else {
+        [UIView animateWithDuration:0.07 animations:^{
+            self->_faceView.transform = targetTransform;
+        }];
+    }
+}
+
+@end
+
 @interface NNFloatingMacKeyboardView : UIView
 @property (nonatomic, copy) void (^onClose)(void);
 @property (nonatomic, copy) void (^onSwitchToSystemKeyboard)(void);
@@ -31,8 +151,10 @@
 @end
 
 @implementation NNFloatingMacKeyboardView {
+    UIView *_chassisView;
     UIVisualEffectView *_blurView;
     UIView *_headerBar;
+    UIView *_gripView;
     UILabel *_titleLabel;
     UILabel *_scaleLabel;
     UIButton *_minusBtn;
@@ -41,17 +163,25 @@
     UIButton *_switchBtn;
     UIButton *_closeBtn;
     UIView *_numpadContainer;
+    UIView *_numpadDivider;
+    UIView *_keyPreviewBubble;
+    UILabel *_keyPreviewLabel;
+    UIImpactFeedbackGenerator *_haptic;
     NSMutableSet<NSNumber *> *_heldModifiers;
-    NSMutableArray<UIButton *> *_modifierButtons;
-    NSMutableArray<UIButton *> *_normalButtons;
+    NSMutableArray<NNMagicKeyButton *> *_modifierButtons;
+    NSMutableArray<NNMagicKeyButton *> *_normalButtons;
+    NSTimer *_repeatDelayTimer;
+    NSTimer *_repeatFireTimer;
+    __weak NNMagicKeyButton *_repeatingButton;
+    BOOL _repeatDidFire;
     float _currentScale;
     BOOL _showNumpad;
     CGPoint _dragStartCenter;
 }
 
-static const CGFloat kFullKbWidth = 792.0f;
-static const CGFloat kCompactKbWidth = 614.0f;
-static const CGFloat kBaseKbHeight = 264.0f;
+static const CGFloat kFullKbWidth = 910.0f;
+static const CGFloat kCompactKbWidth = 700.0f;
+static const CGFloat kBaseKbHeight = 296.0f;
 
 - (CGFloat)activeBaseWidth {
     return _showNumpad ? kFullKbWidth : kCompactKbWidth;
@@ -66,31 +196,41 @@ static const CGFloat kBaseKbHeight = 264.0f;
     _normalButtons = [NSMutableArray array];
     _currentScale = [Utils floatingKeyboardScale];
     _showNumpad = [Utils floatingKeyboardShowNumpad];
+    _haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
 
-    self.layer.cornerRadius = 18.0f;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-    self.clipsToBounds = YES;
-    self.layer.borderWidth = 0.8f;
+    // Outer view does NOT clip so top-row key preview bubbles can float cleanly above the chassis
+    self.clipsToBounds = NO;
+    self.backgroundColor = [UIColor clearColor];
+    self.layer.shadowColor = [UIColor blackColor].CGColor;
+    self.layer.shadowOffset = CGSizeMake(0, 10.0f);
+    self.layer.shadowRadius = 22.0f;
+
+    _chassisView = [[UIView alloc] initWithFrame:self.bounds];
+    _chassisView.layer.cornerRadius = 18.0f;
+    _chassisView.layer.cornerCurve = kCACornerCurveContinuous;
+    _chassisView.clipsToBounds = YES;
+    _chassisView.layer.borderWidth = 1.0f;
+    [self addSubview:_chassisView];
 
     _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
-    _blurView.frame = self.bounds;
+    _blurView.frame = _chassisView.bounds;
     _blurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self addSubview:_blurView];
+    [_chassisView addSubview:_blurView];
 
     // Header bar (draggable)
     _headerBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kFullKbWidth, 34)];
-    [self addSubview:_headerBar];
+    [_chassisView addSubview:_headerBar];
 
     UIPanGestureRecognizer *dragPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleHeaderDrag:)];
     [_headerBar addGestureRecognizer:dragPan];
 
-    UIView *grip = [[UIView alloc] initWithFrame:CGRectMake(14, 15, 28, 4)];
-    grip.layer.cornerRadius = 2.0f;
-    grip.backgroundColor = [UIColor colorWithWhite:0.55 alpha:0.6];
-    [_headerBar addSubview:grip];
+    _gripView = [[UIView alloc] initWithFrame:CGRectMake(16, 15, 32, 4)];
+    _gripView.layer.cornerRadius = 2.0f;
+    _gripView.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.45];
+    [_headerBar addSubview:_gripView];
 
-    _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(50, 7, 136, 20)];
-    _titleLabel.text = @"Mac 悬浮键盘";
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(58, 7, 160, 20)];
+    _titleLabel.text = @"Mac 妙控悬浮键盘";
     _titleLabel.font = [UIFont systemFontOfSize:12.5f weight:UIFontWeightSemibold];
     [_headerBar addSubview:_titleLabel];
 
@@ -115,27 +255,53 @@ static const CGFloat kBaseKbHeight = 264.0f;
     [_headerBar addSubview:_closeBtn];
 
     [self buildKeys];
+
+    // Floating magnified keycap feedback bubble
+    _keyPreviewBubble = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 52, 52)];
+    _keyPreviewBubble.userInteractionEnabled = NO;
+    _keyPreviewBubble.hidden = YES;
+    _keyPreviewBubble.layer.cornerRadius = 12.0f;
+    _keyPreviewBubble.layer.cornerCurve = kCACornerCurveContinuous;
+    _keyPreviewBubble.layer.borderWidth = 1.4f;
+    _keyPreviewBubble.layer.shadowColor = [UIColor blackColor].CGColor;
+    _keyPreviewBubble.layer.shadowOffset = CGSizeMake(0, 6);
+    _keyPreviewBubble.layer.shadowRadius = 12.0f;
+    _keyPreviewBubble.layer.shadowOpacity = 0.28f;
+    _keyPreviewLabel = [[UILabel alloc] initWithFrame:_keyPreviewBubble.bounds];
+    _keyPreviewLabel.textAlignment = NSTextAlignmentCenter;
+    _keyPreviewLabel.font = [UIFont systemFontOfSize:24.0f weight:UIFontWeightSemibold];
+    [_keyPreviewBubble addSubview:_keyPreviewLabel];
+    [self addSubview:_keyPreviewBubble];
+
     [self layoutForNumpadVisibility];
     [self refreshTheme];
     return self;
 }
 
+// Consume ALL touches inside the keyboard panel so gaps/margins NEVER bleed through to the remote desktop
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
+
 - (void)layoutForNumpadVisibility {
     CGFloat w = [self activeBaseWidth];
     self.bounds = CGRectMake(0, 0, w, kBaseKbHeight);
+    _chassisView.frame = self.bounds;
     _headerBar.frame = CGRectMake(0, 0, w, 34);
-    _blurView.frame = self.bounds;
+    _blurView.frame = _chassisView.bounds;
     _numpadContainer.hidden = !_showNumpad;
+    self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:18.0f].CGPath;
 
     [_numpadToggleBtn setTitle:(_showNumpad ? @"收起小键盘" : @"显示小键盘") forState:UIControlStateNormal];
 
-    // Right-aligned header controls cleanly fit both 614pt and 792pt widths
-    _closeBtn.frame = CGRectMake(w - 58, 5, 48, 24);
-    _switchBtn.frame = CGRectMake(w - 134, 5, 70, 24);
-    _numpadToggleBtn.frame = CGRectMake(w - 218, 5, 78, 24);
-    _plusBtn.frame = CGRectMake(w - 256, 5, 32, 24);
-    _scaleLabel.frame = CGRectMake(w - 300, 7, 42, 20);
-    _minusBtn.frame = CGRectMake(w - 334, 5, 32, 24);
+    CGFloat rx = w - 14.0f;
+    _closeBtn.frame = CGRectMake(rx - 48, 6, 48, 22); rx -= 54;
+    _switchBtn.frame = CGRectMake(rx - 70, 6, 70, 22); rx -= 76;
+    _numpadToggleBtn.frame = CGRectMake(rx - 82, 6, 82, 22); rx -= 88;
+    _plusBtn.frame = CGRectMake(rx - 34, 6, 34, 22); rx -= 40;
+    _scaleLabel.frame = CGRectMake(rx - 46, 6, 46, 22); rx -= 52;
+    _minusBtn.frame = CGRectMake(rx - 34, 6, 34, 22);
 }
 
 - (UIButton *)createHeaderPill:(NSString *)title frame:(CGRect)frame action:(SEL)action {
@@ -144,121 +310,172 @@ static const CGFloat kBaseKbHeight = 264.0f;
     [b setTitle:title forState:UIControlStateNormal];
     b.titleLabel.font = [UIFont systemFontOfSize:11.5f weight:UIFontWeightMedium];
     b.layer.cornerRadius = 6.0f;
-    b.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.20];
+    b.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.16];
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
 
 - (void)buildKeys {
-    CGFloat pad = 8.0f;
-    CGFloat gap = 4.0f;
+    CGFloat pad = 12.0f;
+    CGFloat gap = 6.0f;
+    CGFloat mainTotalW = 676.0f;
     CGFloat rowY = 38.0f;
-    CGFloat rowH = 40.0f;
-    CGFloat unit = 38.0f; // 1u width; 14.5u = ~605pt for main area
+    CGFloat rowH = 42.0f;
 
-    // Main macOS keyboard (5 rows)
-    NSArray<NSArray<NSDictionary *> *> *mainRows = @[
+    // 4 upper flush rows (Apple Magic Keyboard proportions)
+    NSArray<NSArray<NSDictionary *> *> *upperRows = @[
         @[
-            @{@"t":@"Esc",@"c":@(0x1B),@"w":@(1.1)}, @{@"t":@"1",@"c":@(0x31),@"w":@(1.0)}, @{@"t":@"2",@"c":@(0x32),@"w":@(1.0)},
-            @{@"t":@"3",@"c":@(0x33),@"w":@(1.0)}, @{@"t":@"4",@"c":@(0x34),@"w":@(1.0)}, @{@"t":@"5",@"c":@(0x35),@"w":@(1.0)},
-            @{@"t":@"6",@"c":@(0x36),@"w":@(1.0)}, @{@"t":@"7",@"c":@(0x37),@"w":@(1.0)}, @{@"t":@"8",@"c":@(0x38),@"w":@(1.0)},
-            @{@"t":@"9",@"c":@(0x39),@"w":@(1.0)}, @{@"t":@"0",@"c":@(0x30),@"w":@(1.0)}, @{@"t":@"-",@"c":@(0xBD),@"w":@(1.0)},
-            @{@"t":@"=",@"c":@(0xBB),@"w":@(1.0)}, @{@"t":@"⌫",@"c":@(0x08),@"w":@(1.4)}
+            @{@"t":@"Esc",@"c":@(0x1B),@"u":@(1.15)},
+            @{@"t":@"1",@"s":@"!",@"c":@(0x31),@"u":@(1.0)}, @{@"t":@"2",@"s":@"@",@"c":@(0x32),@"u":@(1.0)},
+            @{@"t":@"3",@"s":@"#",@"c":@(0x33),@"u":@(1.0)}, @{@"t":@"4",@"s":@"$",@"c":@(0x34),@"u":@(1.0)},
+            @{@"t":@"5",@"s":@"%",@"c":@(0x35),@"u":@(1.0)}, @{@"t":@"6",@"s":@"^",@"c":@(0x36),@"u":@(1.0)},
+            @{@"t":@"7",@"s":@"&",@"c":@(0x37),@"u":@(1.0)}, @{@"t":@"8",@"s":@"*",@"c":@(0x38),@"u":@(1.0)},
+            @{@"t":@"9",@"s":@"(",@"c":@(0x39),@"u":@(1.0)}, @{@"t":@"0",@"s":@")",@"c":@(0x30),@"u":@(1.0)},
+            @{@"t":@"-",@"s":@"_",@"c":@(0xBD),@"u":@(1.0)}, @{@"t":@"=",@"s":@"+",@"c":@(0xBB),@"u":@(1.0)},
+            @{@"t":@"⌫",@"c":@(0x08),@"u":@(1.55),@"r":@YES}
         ],
         @[
-            @{@"t":@"Tab",@"c":@(0x09),@"w":@(1.4)}, @{@"t":@"Q",@"c":@(0x51),@"w":@(1.0)}, @{@"t":@"W",@"c":@(0x57),@"w":@(1.0)},
-            @{@"t":@"E",@"c":@(0x45),@"w":@(1.0)}, @{@"t":@"R",@"c":@(0x52),@"w":@(1.0)}, @{@"t":@"T",@"c":@(0x54),@"w":@(1.0)},
-            @{@"t":@"Y",@"c":@(0x59),@"w":@(1.0)}, @{@"t":@"U",@"c":@(0x55),@"w":@(1.0)}, @{@"t":@"I",@"c":@(0x49),@"w":@(1.0)},
-            @{@"t":@"O",@"c":@(0x4F),@"w":@(1.0)}, @{@"t":@"P",@"c":@(0x50),@"w":@(1.0)}, @{@"t":@"[",@"c":@(0xDB),@"w":@(1.0)},
-            @{@"t":@"]",@"c":@(0xDD),@"w":@(1.0)}, @{@"t":@"\\",@"c":@(0xDC),@"w":@(1.1)}
+            @{@"t":@"Tab",@"c":@(0x09),@"u":@(1.55)},
+            @{@"t":@"Q",@"c":@(0x51),@"u":@(1.0)}, @{@"t":@"W",@"c":@(0x57),@"u":@(1.0)},
+            @{@"t":@"E",@"c":@(0x45),@"u":@(1.0)}, @{@"t":@"R",@"c":@(0x52),@"u":@(1.0)},
+            @{@"t":@"T",@"c":@(0x54),@"u":@(1.0)}, @{@"t":@"Y",@"c":@(0x59),@"u":@(1.0)},
+            @{@"t":@"U",@"c":@(0x55),@"u":@(1.0)}, @{@"t":@"I",@"c":@(0x49),@"u":@(1.0)},
+            @{@"t":@"O",@"c":@(0x4F),@"u":@(1.0)}, @{@"t":@"P",@"c":@(0x50),@"u":@(1.0)},
+            @{@"t":@"[",@"s":@"{",@"c":@(0xDB),@"u":@(1.0)}, @{@"t":@"]",@"s":@"}",@"c":@(0xDD),@"u":@(1.0)},
+            @{@"t":@"\\",@"s":@"|",@"c":@(0xDC),@"u":@(1.15)}
         ],
         @[
-            @{@"t":@"中/英",@"c":@(0x14),@"w":@(1.6)}, @{@"t":@"A",@"c":@(0x41),@"w":@(1.0)}, @{@"t":@"S",@"c":@(0x53),@"w":@(1.0)},
-            @{@"t":@"D",@"c":@(0x44),@"w":@(1.0)}, @{@"t":@"F",@"c":@(0x46),@"w":@(1.0)}, @{@"t":@"G",@"c":@(0x47),@"w":@(1.0)},
-            @{@"t":@"H",@"c":@(0x48),@"w":@(1.0)}, @{@"t":@"J",@"c":@(0x4A),@"w":@(1.0)}, @{@"t":@"K",@"c":@(0x4B),@"w":@(1.0)},
-            @{@"t":@"L",@"c":@(0x4C),@"w":@(1.0)}, @{@"t":@";",@"c":@(0xBA),@"w":@(1.0)}, @{@"t":@"'",@"c":@(0xDE),@"w":@(1.0)},
-            @{@"t":@"Return",@"c":@(0x0D),@"w":@(1.9)}
+            @{@"t":@"中/英",@"c":@(0x14),@"u":@(1.80)},
+            @{@"t":@"A",@"c":@(0x41),@"u":@(1.0)}, @{@"t":@"S",@"c":@(0x53),@"u":@(1.0)},
+            @{@"t":@"D",@"c":@(0x44),@"u":@(1.0)}, @{@"t":@"F",@"c":@(0x46),@"u":@(1.0)},
+            @{@"t":@"G",@"c":@(0x47),@"u":@(1.0)}, @{@"t":@"H",@"c":@(0x48),@"u":@(1.0)},
+            @{@"t":@"J",@"c":@(0x4A),@"u":@(1.0)}, @{@"t":@"K",@"c":@(0x4B),@"u":@(1.0)},
+            @{@"t":@"L",@"c":@(0x4C),@"u":@(1.0)}, @{@"t":@";",@"s":@":",@"c":@(0xBA),@"u":@(1.0)},
+            @{@"t":@"'",@"s":@"\"",@"c":@(0xDE),@"u":@(1.0)}, @{@"t":@"Return",@"c":@(0x0D),@"u":@(1.90)}
         ],
         @[
-            @{@"t":@"⇧",@"c":@(0xA0),@"w":@(2.0),@"m":@YES}, @{@"t":@"Z",@"c":@(0x5A),@"w":@(1.0)}, @{@"t":@"X",@"c":@(0x58),@"w":@(1.0)},
-            @{@"t":@"C",@"c":@(0x43),@"w":@(1.0)}, @{@"t":@"V",@"c":@(0x56),@"w":@(1.0)}, @{@"t":@"B",@"c":@(0x42),@"w":@(1.0)},
-            @{@"t":@"N",@"c":@(0x4E),@"w":@(1.0)}, @{@"t":@"M",@"c":@(0x4D),@"w":@(1.0)}, @{@"t":@",",@"c":@(0xBC),@"w":@(1.0)},
-            @{@"t":@".",@"c":@(0xBE),@"w":@(1.0)}, @{@"t":@"/",@"c":@(0xBF),@"w":@(1.0)}, @{@"t":@"↑",@"c":@(0x26),@"w":@(1.0)},
-            @{@"t":@"Del",@"c":@(0x2E),@"w":@(1.5)}
-        ],
-        @[
-            @{@"t":@"⌃",@"c":@(0xA2),@"w":@(1.2),@"m":@YES}, @{@"t":@"⌥",@"c":@(0xA4),@"w":@(1.2),@"m":@YES},
-            @{@"t":@"⌘",@"c":@(0x5B),@"w":@(1.5),@"m":@YES}, @{@"t":@"Space",@"c":@(0x20),@"w":@(5.6)},
-            @{@"t":@"⌘",@"c":@(0x5B),@"w":@(1.4),@"m":@YES}, @{@"t":@"←",@"c":@(0x25),@"w":@(1.2)},
-            @{@"t":@"↓",@"c":@(0x28),@"w":@(1.2)}, @{@"t":@"→",@"c":@(0x27),@"w":@(1.2)}
+            @{@"t":@"⇧",@"c":@(0xA0),@"u":@(2.35),@"m":@YES},
+            @{@"t":@"Z",@"c":@(0x5A),@"u":@(1.0)}, @{@"t":@"X",@"c":@(0x58),@"u":@(1.0)},
+            @{@"t":@"C",@"c":@(0x43),@"u":@(1.0)}, @{@"t":@"V",@"c":@(0x56),@"u":@(1.0)},
+            @{@"t":@"B",@"c":@(0x42),@"u":@(1.0)}, @{@"t":@"N",@"c":@(0x4E),@"u":@(1.0)},
+            @{@"t":@"M",@"c":@(0x4D),@"u":@(1.0)}, @{@"t":@",",@"s":@"<",@"c":@(0xBC),@"u":@(1.0)},
+            @{@"t":@".",@"s":@">",@"c":@(0xBE),@"u":@(1.0)}, @{@"t":@"/",@"s":@"?",@"c":@(0xBF),@"u":@(1.0)},
+            @{@"t":@"⇧",@"c":@(0xA0),@"u":@(2.35),@"m":@YES}
         ]
     ];
 
-    for (NSInteger r = 0; r < mainRows.count; r++) {
-        NSArray<NSDictionary *> *row = mainRows[r];
+    for (NSInteger r = 0; r < upperRows.count; r++) {
+        NSArray<NSDictionary *> *row = upperRows[r];
+        CGFloat sumU = 0;
+        for (NSDictionary *k in row) sumU += [k[@"u"] floatValue];
+        CGFloat availW = mainTotalW - (row.count - 1) * gap;
         CGFloat x = pad;
         CGFloat y = rowY + r * (rowH + gap);
         for (NSDictionary *k in row) {
-            CGFloat w = [k[@"w"] floatValue] * unit + ([k[@"w"] floatValue] > 1.0f ? ([k[@"w"] floatValue] - 1.0f) * gap : 0);
-            BOOL isMod = [k[@"m"] boolValue];
-            UIButton *btn = [self createKeyButtonWithTitle:k[@"t"] keyCode:[k[@"c"] integerValue] isModifier:isMod frame:CGRectMake(x, y, w, rowH)];
-            [self addSubview:btn];
+            CGFloat w = availW * ([k[@"u"] floatValue] / sumU);
+            NNMagicKeyButton *btn = [self createKeyButtonWithTitle:k[@"t"]
+                                                          subTitle:k[@"s"]
+                                                           keyCode:[k[@"c"] shortValue]
+                                                        isModifier:[k[@"m"] boolValue]
+                                                        repeatable:[k[@"r"] boolValue]
+                                                             frame:CGRectMake(x, y, w, rowH)];
+            [_chassisView addSubview:btn];
             x += w + gap;
         }
     }
 
-    // Right side independent Numpad container (collapsible)
-    CGFloat numpadX = 620.0f;
-    CGFloat npW = 38.0f;
-    _numpadContainer = [[UIView alloc] initWithFrame:CGRectMake(numpadX - 10.0f, rowY, kFullKbWidth - (numpadX - 10.0f), kBaseKbHeight - rowY)];
-    [self addSubview:_numpadContainer];
-
-    NSArray<NSArray<NSDictionary *> *> *numRows = @[
-        @[@{@"t":@"~",@"c":@(0xC0)}, @{@"t":@"/",@"c":@(0x6F)}, @{@"t":@"*",@"c":@(0x6A)}, @{@"t":@"-",@"c":@(0x6D)}],
-        @[@{@"t":@"7",@"c":@(0x67)}, @{@"t":@"8",@"c":@(0x68)}, @{@"t":@"9",@"c":@(0x69)}, @{@"t":@"+",@"c":@(0x6B)}],
-        @[@{@"t":@"4",@"c":@(0x64)}, @{@"t":@"5",@"c":@(0x65)}, @{@"t":@"6",@"c":@(0x66)}, @{@"t":@"⌫",@"c":@(0x08)}],
-        @[@{@"t":@"1",@"c":@(0x61)}, @{@"t":@"2",@"c":@(0x62)}, @{@"t":@"3",@"c":@(0x63)}, @{@"t":@"↵",@"c":@(0x0D)}],
-        @[@{@"t":@"0",@"c":@(0x60),@"w":@(2)}, @{@"t":@".",@"c":@(0x6E)}, @{@"t":@"↵",@"c":@(0x0D)}]
+    // Row 5: Bottom modifiers + Space + flush Inverted-T Arrow Cluster
+    CGFloat arrowClusterW = 132.0f;
+    CGFloat leftBlockW = mainTotalW - arrowClusterW - gap;
+    NSArray<NSDictionary *> *botSpecs = @[
+        @{@"t":@"⌃",@"c":@(0xA2),@"u":@(1.15),@"m":@YES},
+        @{@"t":@"⌥",@"c":@(0xA4),@"u":@(1.15),@"m":@YES},
+        @{@"t":@"⌘",@"c":@(0x5B),@"u":@(1.45),@"m":@YES},
+        @{@"t":@"Space",@"c":@(0x20),@"u":@(5.20),@"r":@YES},
+        @{@"t":@"⌘",@"c":@(0x5B),@"u":@(1.35),@"m":@YES},
+        @{@"t":@"⌥",@"c":@(0xA4),@"u":@(1.15),@"m":@YES}
     ];
+    CGFloat botSumU = 0;
+    for (NSDictionary *k in botSpecs) botSumU += [k[@"u"] floatValue];
+    CGFloat botAvailW = leftBlockW - (botSpecs.count - 1) * gap;
+    CGFloat bx = pad;
+    CGFloat botY = rowY + 4 * (rowH + gap);
+    for (NSDictionary *k in botSpecs) {
+        CGFloat w = botAvailW * ([k[@"u"] floatValue] / botSumU);
+        NNMagicKeyButton *btn = [self createKeyButtonWithTitle:k[@"t"]
+                                                      subTitle:nil
+                                                       keyCode:[k[@"c"] shortValue]
+                                                    isModifier:[k[@"m"] boolValue]
+                                                    repeatable:[k[@"r"] boolValue]
+                                                         frame:CGRectMake(bx, botY, w, rowH)];
+        [_chassisView addSubview:btn];
+        bx += w + gap;
+    }
 
-    UIView *div = [[UIView alloc] initWithFrame:CGRectMake(4.0f, 4.0f, 1.0f, 5 * rowH + 4 * gap - 8)];
-    div.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.25];
-    [_numpadContainer addSubview:div];
+    CGFloat aw = (arrowClusterW - 8.0f) / 3.0f;
+    CGFloat halfH = (rowH - 3.0f) / 2.0f;
+    [_chassisView addSubview:[self createKeyButtonWithTitle:@"←" subTitle:nil keyCode:0x25 isModifier:NO repeatable:YES frame:CGRectMake(bx, botY + halfH + 3.0f, aw, halfH)]];
+    [_chassisView addSubview:[self createKeyButtonWithTitle:@"↑" subTitle:nil keyCode:0x26 isModifier:NO repeatable:YES frame:CGRectMake(bx + aw + 4.0f, botY, aw, halfH)]];
+    [_chassisView addSubview:[self createKeyButtonWithTitle:@"↓" subTitle:nil keyCode:0x28 isModifier:NO repeatable:YES frame:CGRectMake(bx + aw + 4.0f, botY + halfH + 3.0f, aw, halfH)]];
+    [_chassisView addSubview:[self createKeyButtonWithTitle:@"→" subTitle:nil keyCode:0x27 isModifier:NO repeatable:YES frame:CGRectMake(bx + (aw + 4.0f) * 2.0f, botY + halfH + 3.0f, aw, halfH)]];
 
+    // Right side independent Magic Keyboard Numpad container (4x5, tall 2-row Enter!)
+    CGFloat npStartX = pad + mainTotalW + 20.0f;
+    _numpadContainer = [[UIView alloc] initWithFrame:CGRectMake(npStartX - 12.0f, rowY, kFullKbWidth - (npStartX - 12.0f), kBaseKbHeight - rowY)];
+    [_chassisView addSubview:_numpadContainer];
+
+    _numpadDivider = [[UIView alloc] initWithFrame:CGRectMake(2.0f, 4.0f, 1.0f, 5 * rowH + 4 * gap - 8.0f)];
+    [_numpadContainer addSubview:_numpadDivider];
+
+    CGFloat npU = 43.0f;
+    NSArray<NSArray<NSDictionary *> *> *numRows = @[
+        @[@{@"t":@"`",@"c":@(0xC0)}, @{@"t":@"=",@"c":@(0xBB)}, @{@"t":@"/",@"c":@(0x6F)}, @{@"t":@"*",@"c":@(0x6A)}],
+        @[@{@"t":@"7",@"c":@(0x67)}, @{@"t":@"8",@"c":@(0x68)}, @{@"t":@"9",@"c":@(0x69)}, @{@"t":@"-",@"c":@(0x6D)}],
+        @[@{@"t":@"4",@"c":@(0x64)}, @{@"t":@"5",@"c":@(0x65)}, @{@"t":@"6",@"c":@(0x66)}, @{@"t":@"+",@"c":@(0x6B)}],
+        @[@{@"t":@"1",@"c":@(0x61)}, @{@"t":@"2",@"c":@(0x62)}, @{@"t":@"3",@"c":@(0x63)}, @{@"t":@"↵",@"c":@(0x0D),@"rh":@(2)}],
+        @[@{@"t":@"0",@"c":@(0x60),@"cw":@(2)}, @{@"t":@".",@"c":@(0x6E)}]
+    ];
     for (NSInteger r = 0; r < numRows.count; r++) {
         NSArray<NSDictionary *> *row = numRows[r];
-        CGFloat x = 10.0f;
+        CGFloat x = 12.0f;
         CGFloat y = r * (rowH + gap);
         for (NSDictionary *k in row) {
-            NSInteger span = k[@"w"] ? [k[@"w"] integerValue] : 1;
-            CGFloat w = span * npW + (span - 1) * gap;
-            UIButton *btn = [self createKeyButtonWithTitle:k[@"t"] keyCode:[k[@"c"] integerValue] isModifier:NO frame:CGRectMake(x, y, w, rowH)];
+            NSInteger cw = k[@"cw"] ? [k[@"cw"] integerValue] : 1;
+            NSInteger rh = k[@"rh"] ? [k[@"rh"] integerValue] : 1;
+            CGFloat w = cw * npU + (cw - 1) * gap;
+            CGFloat h = rh * rowH + (rh - 1) * gap;
+            NNMagicKeyButton *btn = [self createKeyButtonWithTitle:k[@"t"]
+                                                          subTitle:nil
+                                                           keyCode:[k[@"c"] shortValue]
+                                                        isModifier:NO
+                                                        repeatable:NO
+                                                             frame:CGRectMake(x, y, w, h)];
             [_numpadContainer addSubview:btn];
             x += w + gap;
         }
     }
 }
 
-- (UIButton *)createKeyButtonWithTitle:(NSString *)title keyCode:(NSInteger)code isModifier:(BOOL)isModifier frame:(CGRect)frame {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-    btn.frame = frame;
-    [btn setTitle:title forState:UIControlStateNormal];
-    btn.titleLabel.font = [UIFont systemFontOfSize:(title.length > 2 ? 11.5f : 14.0f) weight:UIFontWeightMedium];
-    btn.layer.cornerRadius = 7.0f;
-    btn.layer.cornerCurve = kCACornerCurveContinuous;
-    btn.layer.borderWidth = 0.5f;
-    btn.tag = code;
-    objc_setAssociatedObject(btn, "isMod", @(isModifier), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
+- (NNMagicKeyButton *)createKeyButtonWithTitle:(NSString *)title subTitle:(NSString *)subTitle keyCode:(short)code isModifier:(BOOL)isModifier repeatable:(BOOL)repeatable frame:(CGRect)frame {
+    NNMagicKeyButton *btn = [[NNMagicKeyButton alloc] initWithFrame:frame mainTitle:title subTitle:subTitle vkCode:code isModifier:isModifier repeatable:repeatable];
     if (isModifier) {
-        [btn addTarget:self action:@selector(modifierKeyTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [btn addTarget:self action:@selector(modifierTouchDown:) forControlEvents:UIControlEventTouchDown];
+        [btn addTarget:self action:@selector(modifierTouchUpInside:) forControlEvents:UIControlEventTouchUpInside];
+        [btn addTarget:self action:@selector(modifierTouchCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
         [_modifierButtons addObject:btn];
     } else {
-        [btn addTarget:self action:@selector(normalKeyDown:) forControlEvents:UIControlEventTouchDown];
-        [btn addTarget:self action:@selector(normalKeyUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        [btn addTarget:self action:@selector(normalKeyTouchDown:) forControlEvents:UIControlEventTouchDown];
+        [btn addTarget:self action:@selector(normalKeyTouchDragEnter:) forControlEvents:UIControlEventTouchDragEnter];
+        [btn addTarget:self action:@selector(normalKeyTouchDragExit:) forControlEvents:UIControlEventTouchDragExit];
+        [btn addTarget:self action:@selector(normalKeyTouchUpInside:) forControlEvents:UIControlEventTouchUpInside];
+        [btn addTarget:self action:@selector(normalKeyTouchCancel:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
         [_normalButtons addObject:btn];
     }
     return btn;
+}
+
+- (BOOL)isLightTheme {
+    return (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
 }
 
 - (char)currentModifierFlags {
@@ -273,8 +490,57 @@ static const CGFloat kBaseKbHeight = 264.0f;
     return flags;
 }
 
-- (void)modifierKeyTapped:(UIButton *)sender {
-    short code = (short)sender.tag;
+- (void)showPreviewBubbleForButton:(NNMagicKeyButton *)btn {
+    if (btn.bounds.size.width > 92.0f || btn.bounds.size.height < 26.0f) {
+        _keyPreviewBubble.hidden = YES;
+        return;
+    }
+    CGRect frameInSelf = [btn convertRect:btn.bounds toView:self];
+    CGFloat bw = 52.0f, bh = 52.0f;
+    _keyPreviewBubble.frame = CGRectMake(CGRectGetMidX(frameInSelf) - bw / 2.0f, CGRectGetMinY(frameInSelf) - bh - 6.0f, bw, bh);
+    _keyPreviewLabel.text = btn.mainTitle;
+    _keyPreviewLabel.font = [UIFont systemFontOfSize:(btn.mainTitle.length > 2 ? 14.0f : 24.0f) weight:UIFontWeightSemibold];
+    BOOL light = [self isLightTheme];
+    _keyPreviewBubble.backgroundColor = light ? [UIColor whiteColor] : [UIColor colorWithRed:0.25 green:0.27 blue:0.31 alpha:1.0];
+    _keyPreviewBubble.layer.borderColor = [[Utils nnAccentBlueColor] colorWithAlphaComponent:0.78f].CGColor;
+    _keyPreviewLabel.textColor = light ? [UIColor colorWithWhite:0.08 alpha:1.0] : [UIColor whiteColor];
+    _keyPreviewBubble.hidden = NO;
+    [self bringSubviewToFront:_keyPreviewBubble];
+    _keyPreviewBubble.transform = CGAffineTransformMakeScale(0.88f, 0.88f);
+    [UIView animateWithDuration:0.06 animations:^{
+        self->_keyPreviewBubble.transform = CGAffineTransformIdentity;
+    }];
+}
+
+- (void)hidePreviewBubble {
+    _keyPreviewBubble.hidden = YES;
+}
+
+- (void)stopRepeatTimers {
+    [_repeatDelayTimer invalidate];
+    _repeatDelayTimer = nil;
+    [_repeatFireTimer invalidate];
+    _repeatFireTimer = nil;
+    _repeatingButton = nil;
+}
+
+- (void)emitSingleTapKeyCode:(short)code {
+    char mods = [self currentModifierFlags];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        LiSendKeyboardEvent(code, KEY_ACTION_DOWN, mods);
+        usleep(22 * 1000);
+        LiSendKeyboardEvent(code, KEY_ACTION_UP, mods);
+    });
+}
+
+- (void)modifierTouchDown:(NNMagicKeyButton *)sender {
+    [_haptic impactOccurred];
+    BOOL active = [_heldModifiers containsObject:@(sender.vkCode)];
+    [sender applyLightTheme:[self isLightTheme] activeModifier:active pressed:YES];
+}
+
+- (void)modifierTouchUpInside:(NNMagicKeyButton *)sender {
+    short code = sender.vkCode;
     NSNumber *keyObj = @(code);
     BOOL nowOn = ![_heldModifiers containsObject:keyObj];
     if (nowOn) {
@@ -287,21 +553,70 @@ static const CGFloat kBaseKbHeight = 264.0f;
     [self refreshTheme];
 }
 
-- (void)normalKeyDown:(UIButton *)sender {
-    sender.alpha = 0.6f;
-    short code = (short)sender.tag;
-    char mods = [self currentModifierFlags];
-    LiSendKeyboardEvent(code, KEY_ACTION_DOWN, mods);
+- (void)modifierTouchCancel:(NNMagicKeyButton *)sender {
+    BOOL active = [_heldModifiers containsObject:@(sender.vkCode)];
+    [sender applyLightTheme:[self isLightTheme] activeModifier:active pressed:NO];
 }
 
-- (void)normalKeyUp:(UIButton *)sender {
-    sender.alpha = 1.0f;
-    short code = (short)sender.tag;
-    char mods = [self currentModifierFlags];
-    LiSendKeyboardEvent(code, KEY_ACTION_UP, mods);
+// Anti-mistouch: TouchDown gives immediate 3D visual + bubble + haptic; keystroke commits on TouchUpInside (unless hold-repeating)
+- (void)normalKeyTouchDown:(NNMagicKeyButton *)sender {
+    [self stopRepeatTimers];
+    _repeatDidFire = NO;
+    [_haptic impactOccurred];
+    [sender applyLightTheme:[self isLightTheme] activeModifier:NO pressed:YES];
+    [self showPreviewBubbleForButton:sender];
+
+    if (sender.isRepeatableKey) {
+        _repeatingButton = sender;
+        _repeatDelayTimer = [NSTimer scheduledTimerWithTimeInterval:0.38 target:self selector:@selector(beginKeyRepeat:) userInfo:nil repeats:NO];
+    }
+}
+
+- (void)beginKeyRepeat:(NSTimer *)timer {
+    if (_repeatingButton == nil) return;
+    _repeatDidFire = YES;
+    [self emitSingleTapKeyCode:_repeatingButton.vkCode];
+    _repeatFireTimer = [NSTimer scheduledTimerWithTimeInterval:0.065 target:self selector:@selector(fireKeyRepeat:) userInfo:nil repeats:YES];
+}
+
+- (void)fireKeyRepeat:(NSTimer *)timer {
+    if (_repeatingButton == nil) {
+        [self stopRepeatTimers];
+        return;
+    }
+    [self emitSingleTapKeyCode:_repeatingButton.vkCode];
+}
+
+- (void)normalKeyTouchDragEnter:(NNMagicKeyButton *)sender {
+    [sender applyLightTheme:[self isLightTheme] activeModifier:NO pressed:YES];
+    [self showPreviewBubbleForButton:sender];
+}
+
+- (void)normalKeyTouchDragExit:(NNMagicKeyButton *)sender {
+    [self stopRepeatTimers];
+    [sender applyLightTheme:[self isLightTheme] activeModifier:NO pressed:NO];
+    [self hidePreviewBubble];
+}
+
+- (void)normalKeyTouchUpInside:(NNMagicKeyButton *)sender {
+    BOOL alreadyRepeated = (_repeatDidFire && _repeatingButton == sender);
+    [self stopRepeatTimers];
+    [sender applyLightTheme:[self isLightTheme] activeModifier:NO pressed:NO];
+    [self hidePreviewBubble];
+    if (!alreadyRepeated) {
+        [self emitSingleTapKeyCode:sender.vkCode];
+    }
+}
+
+- (void)normalKeyTouchCancel:(NNMagicKeyButton *)sender {
+    [self stopRepeatTimers];
+    [sender applyLightTheme:[self isLightTheme] activeModifier:NO pressed:NO];
+    [self hidePreviewBubble];
 }
 
 - (void)releaseAllModifiers {
+    [self stopRepeatTimers];
+    [self hidePreviewBubble];
     for (NSNumber *n in [_heldModifiers copy]) {
         LiSendKeyboardEvent([n shortValue], KEY_ACTION_UP, 0);
     }
@@ -310,28 +625,31 @@ static const CGFloat kBaseKbHeight = 264.0f;
 }
 
 - (void)refreshTheme {
-    BOOL light = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
+    BOOL light = [self isLightTheme];
     _blurView.effect = [UIBlurEffect effectWithStyle:(light ? UIBlurEffectStyleSystemChromeMaterialLight : UIBlurEffectStyleSystemChromeMaterialDark)];
-    self.layer.borderColor = (light ? [UIColor colorWithWhite:0.0 alpha:0.14] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
-    _titleLabel.textColor = [Utils nnPrimaryTextColor];
-    _scaleLabel.textColor = [Utils nnSecondaryTextColor];
-    _scaleLabel.text = [NSString stringWithFormat:@"%d%%", (int)roundf(_currentScale * 100.0f)];
+    _chassisView.backgroundColor = light
+        ? [UIColor colorWithRed:0.87 green:0.885 blue:0.905 alpha:0.95]
+        : [UIColor colorWithRed:0.125 green:0.132 blue:0.148 alpha:0.95];
+    _chassisView.layer.borderColor = (light ? [UIColor colorWithWhite:1.0 alpha:0.85] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
+    self.layer.shadowOpacity = light ? 0.16f : 0.48f;
 
-    UIColor *keyBg = light ? [UIColor colorWithWhite:1.0 alpha:0.88] : [UIColor colorWithWhite:0.18 alpha:0.92];
-    UIColor *keyBorder = light ? [UIColor colorWithWhite:0.0 alpha:0.10] : [UIColor colorWithWhite:1.0 alpha:0.12];
-    UIColor *keyText = [Utils nnPrimaryTextColor];
-    UIColor *activeBlue = [Utils nnAccentBlueColor];
+    UIColor *primary = light ? [UIColor colorWithWhite:0.14 alpha:1.0] : [UIColor colorWithWhite:0.92 alpha:1.0];
+    UIColor *pillBg = light ? [UIColor colorWithWhite:0.0 alpha:0.08] : [UIColor colorWithWhite:1.0 alpha:0.11];
+    _titleLabel.textColor = primary;
+    _scaleLabel.textColor = primary;
+    _scaleLabel.text = [NSString stringWithFormat:@"%d%%", (int)roundf([Utils floatingKeyboardScale] * 100.0f)];
+    _numpadDivider.backgroundColor = light ? [UIColor colorWithWhite:0.0 alpha:0.14] : [UIColor colorWithWhite:1.0 alpha:0.14];
 
-    for (UIButton *b in _normalButtons) {
-        b.backgroundColor = keyBg;
-        b.layer.borderColor = keyBorder.CGColor;
-        [b setTitleColor:keyText forState:UIControlStateNormal];
+    for (UIButton *p in @[_minusBtn, _plusBtn, _numpadToggleBtn, _switchBtn, _closeBtn]) {
+        p.backgroundColor = pillBg;
+        [p setTitleColor:primary forState:UIControlStateNormal];
     }
-    for (UIButton *b in _modifierButtons) {
-        BOOL on = [_heldModifiers containsObject:@(b.tag)];
-        b.backgroundColor = on ? activeBlue : keyBg;
-        b.layer.borderColor = on ? activeBlue.CGColor : keyBorder.CGColor;
-        [b setTitleColor:(on ? [UIColor whiteColor] : keyText) forState:UIControlStateNormal];
+    for (NNMagicKeyButton *b in _normalButtons) {
+        [b applyLightTheme:light activeModifier:NO pressed:NO];
+    }
+    for (NNMagicKeyButton *b in _modifierButtons) {
+        BOOL on = [_heldModifiers containsObject:@(b.vkCode)];
+        [b applyLightTheme:light activeModifier:on pressed:NO];
     }
 }
 
@@ -434,6 +752,9 @@ static const CGFloat kBaseKbHeight = 264.0f;
     BOOL threeFingerActive;
     BOOL threeFingerSwipeTriggered;
     CGFloat threeFingerStartX;
+    CGFloat threeFingerStartY;
+    CGFloat threeFingerMaxDrift;
+    CFTimeInterval threeFingerStartTime;
 #endif
     
     NSDictionary<NSString *, NSNumber *> *dictCodes;
@@ -922,6 +1243,14 @@ static const CGFloat kBaseKbHeight = 264.0f;
     [self startInteractionTimer];
     
 #if !TARGET_OS_TV
+    // Ignore touches that land inside the visible floating keyboard panel
+    if (floatingKeyboardView != nil && !floatingKeyboardView.hidden) {
+        for (UITouch *t in touches) {
+            if (CGRectContainsPoint(floatingKeyboardView.frame, [t locationInView:self])) {
+                return;
+            }
+        }
+    }
     for (UITouch* touch in touches) {
         if (touch.type == UITouchTypePencil) {
             if ([self sendStylusEvent:touch]) {
@@ -938,11 +1267,16 @@ static const CGFloat kBaseKbHeight = 264.0f;
 #if !TARGET_OS_TV
             threeFingerActive = YES;
             threeFingerSwipeTriggered = NO;
-            CGFloat sumX = 0;
+            threeFingerMaxDrift = 0.0f;
+            threeFingerStartTime = CACurrentMediaTime();
+            CGFloat sumX = 0, sumY = 0;
             for (UITouch *t in [event allTouches]) {
-                sumX += [t locationInView:self].x;
+                CGPoint p = [t locationInView:self];
+                sumX += p.x;
+                sumY += p.y;
             }
             threeFingerStartX = sumX / 3.0f;
+            threeFingerStartY = sumY / 3.0f;
 #else
             if (isInputingText) {
                 [keyInputField resignFirstResponder];
@@ -962,14 +1296,15 @@ static const CGFloat kBaseKbHeight = 264.0f;
 
 #if !TARGET_OS_TV
 - (UIView *)createMacKeyboardAccessoryBar {
-    CGFloat barHeight = 40.0f;
+    CGFloat barHeight = 44.0f;
+    BOOL light = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
     UIInputView *container = [[UIInputView alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, barHeight) inputViewStyle:UIInputViewStyleKeyboard];
     container.allowsSelfSizing = YES;
     container.translatesAutoresizingMaskIntoConstraints = NO;
     [container.heightAnchor constraintEqualToConstant:barHeight].active = YES;
     container.backgroundColor = [UIColor clearColor];
 
-    UIVisualEffectView *blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    UIVisualEffectView *blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:(light ? UIBlurEffectStyleSystemChromeMaterialLight : UIBlurEffectStyleSystemChromeMaterialDark)]];
     blurView.translatesAutoresizingMaskIntoConstraints = NO;
     [container addSubview:blurView];
     [NSLayoutConstraint activateConstraints:@[
@@ -981,7 +1316,7 @@ static const CGFloat kBaseKbHeight = 264.0f;
 
     UIView *topBorder = [[UIView alloc] init];
     topBorder.translatesAutoresizingMaskIntoConstraints = NO;
-    topBorder.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.15];
+    topBorder.backgroundColor = light ? [UIColor colorWithWhite:0.0 alpha:0.10] : [UIColor colorWithWhite:1.0 alpha:0.15];
     [container addSubview:topBorder];
     [NSLayoutConstraint activateConstraints:@[
         [topBorder.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
@@ -1004,23 +1339,37 @@ static const CGFloat kBaseKbHeight = 264.0f;
 
     NSArray<NSDictionary *> *items = @[
         @{@"title": @"完成",  @"code": @(0x00), @"toggle": @NO,  @"width": @(46), @"accent": @YES},
-        @{@"title": @"Esc",  @"code": @(0x1B), @"toggle": @NO,  @"width": @(42)},
-        @{@"title": @"Tab",  @"code": @(0x09), @"toggle": @NO,  @"width": @(42)},
-        @{@"title": @"⌃",    @"code": @(0xA2), @"toggle": @YES, @"width": @(38)},
-        @{@"title": @"⌥",    @"code": @(0xA4), @"toggle": @YES, @"width": @(38)},
-        @{@"title": @"⌘",    @"code": @(0x5B), @"toggle": @YES, @"width": @(42)},
-        @{@"title": @"⇧",    @"code": @(0xA0), @"toggle": @YES, @"width": @(38)},
-        @{@"title": @"Del",  @"code": @(0x2E), @"toggle": @NO,  @"width": @(42)},
-        @{@"title": @"←",    @"code": @(0x25), @"toggle": @NO,  @"width": @(36)},
-        @{@"title": @"↑",    @"code": @(0x26), @"toggle": @NO,  @"width": @(36)},
-        @{@"title": @"↓",    @"code": @(0x28), @"toggle": @NO,  @"width": @(36)},
-        @{@"title": @"→",    @"code": @(0x27), @"toggle": @NO,  @"width": @(36)},
+        @{@"title": @"Esc",  @"code": @(0x1B), @"toggle": @NO,  @"width": @(40)},
+        @{@"title": @"Tab",  @"code": @(0x09), @"toggle": @NO,  @"width": @(40)},
+        @{@"title": @"1",    @"code": @(0x31), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"2",    @"code": @(0x32), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"3",    @"code": @(0x33), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"4",    @"code": @(0x34), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"5",    @"code": @(0x35), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"6",    @"code": @(0x36), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"7",    @"code": @(0x37), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"8",    @"code": @(0x38), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"9",    @"code": @(0x39), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"0",    @"code": @(0x30), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"⌃",    @"code": @(0xA2), @"toggle": @YES, @"width": @(36)},
+        @{@"title": @"⌥",    @"code": @(0xA4), @"toggle": @YES, @"width": @(36)},
+        @{@"title": @"⌘",    @"code": @(0x5B), @"toggle": @YES, @"width": @(38)},
+        @{@"title": @"⇧",    @"code": @(0xA0), @"toggle": @YES, @"width": @(36)},
+        @{@"title": @"Del",  @"code": @(0x2E), @"toggle": @NO,  @"width": @(40)},
+        @{@"title": @"←",    @"code": @(0x25), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"↑",    @"code": @(0x26), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"↓",    @"code": @(0x28), @"toggle": @NO,  @"width": @(32)},
+        @{@"title": @"→",    @"code": @(0x27), @"toggle": @NO,  @"width": @(32)},
     ];
 
     CGFloat x = 8.0f;
-    CGFloat btnHeight = 30.0f;
+    CGFloat btnHeight = 32.0f;
     CGFloat y = (barHeight - btnHeight) / 2.0f;
     CGFloat spacing = 6.0f;
+    UIColor *normalBg = light ? [UIColor colorWithWhite:0.99 alpha:0.98] : [UIColor colorWithRed:0.215 green:0.225 blue:0.25 alpha:0.98];
+    UIColor *normalText = light ? [UIColor colorWithWhite:0.12 alpha:1.0] : [UIColor whiteColor];
+    UIColor *borderColor = light ? [UIColor colorWithWhite:0.0 alpha:0.12] : [UIColor colorWithWhite:1.0 alpha:0.16];
+    UIColor *accentBlue = [Utils nnAccentBlueColor];
 
     for (NSDictionary *item in items) {
         CGFloat w = [item[@"width"] floatValue];
@@ -1031,20 +1380,26 @@ static const CGFloat kBaseKbHeight = 264.0f;
         UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
         button.frame = CGRectMake(x, y, w, btnHeight);
         [button setTitle:item[@"title"] forState:UIControlStateNormal];
-        [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [button setTitleColor:(isAccent ? [UIColor whiteColor] : normalText) forState:UIControlStateNormal];
         button.titleLabel.font = [UIFont systemFontOfSize:13.0f weight:UIFontWeightMedium];
-        button.backgroundColor = isAccent
-            ? [UIColor colorWithRed:0.24 green:0.25 blue:0.28 alpha:0.95]
-            : [UIColor colorWithWhite:0.15 alpha:0.95];
+        button.backgroundColor = isAccent ? accentBlue : normalBg;
         button.layer.cornerRadius = 7.0f;
-        button.layer.borderWidth = 0.5f;
-        button.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
-        button.clipsToBounds = YES;
+        button.layer.cornerCurve = kCACornerCurveContinuous;
+        button.layer.borderWidth = 0.6f;
+        button.layer.borderColor = (isAccent ? [UIColor colorWithWhite:1.0 alpha:0.25] : borderColor).CGColor;
+        button.layer.shadowColor = [UIColor blackColor].CGColor;
+        button.layer.shadowOffset = CGSizeMake(0, 1.5f);
+        button.layer.shadowRadius = 0.5f;
+        button.layer.shadowOpacity = light ? 0.18f : 0.45f;
 
+        [button addTarget:self action:@selector(toolbarButtonTouchDown:) forControlEvents:UIControlEventTouchDown];
+        [button addTarget:self action:@selector(toolbarButtonTouchReset:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
         [button addTarget:self action:@selector(toolbarButtonClicked:) forControlEvents:UIControlEventTouchUpInside];
         objc_setAssociatedObject(button, "keyCode", @(keyCode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(button, "isToggleable", @(isToggleable), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(button, "isOn", @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(button, "normalBg", isAccent ? accentBlue : normalBg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(button, "normalText", isAccent ? [UIColor whiteColor] : normalText, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
         [scroll addSubview:button];
         x += w + spacing;
@@ -1052,6 +1407,16 @@ static const CGFloat kBaseKbHeight = 264.0f;
 
     scroll.contentSize = CGSizeMake(x + 4.0f, barHeight);
     return container;
+}
+
+- (void)toolbarButtonTouchDown:(UIButton *)sender {
+    sender.transform = CGAffineTransformMakeTranslation(0, 1.2f);
+    sender.alpha = 0.78f;
+}
+
+- (void)toolbarButtonTouchReset:(UIButton *)sender {
+    sender.transform = CGAffineTransformIdentity;
+    sender.alpha = 1.0f;
 }
 
 - (char)activeToolbarModifierFlags {
@@ -1073,13 +1438,18 @@ static const CGFloat kBaseKbHeight = 264.0f;
 #endif
 
 - (void)toolbarButtonClicked:(UIButton *)sender {
+    sender.transform = CGAffineTransformIdentity;
+    sender.alpha = 1.0f;
     BOOL isToggleable = [objc_getAssociatedObject(sender, "isToggleable") boolValue];
     BOOL isOn = [objc_getAssociatedObject(sender, "isOn") boolValue];
     if (isToggleable) {
         isOn = !isOn;
+        UIColor *normalBg = objc_getAssociatedObject(sender, "normalBg") ?: [UIColor colorWithWhite:0.15 alpha:0.95];
+        UIColor *normalText = objc_getAssociatedObject(sender, "normalText") ?: [UIColor whiteColor];
         sender.backgroundColor = isOn
             ? [UIColor colorWithRed:0.04 green:0.52 blue:1.0 alpha:1.0]
-            : [UIColor colorWithWhite:0.15 alpha:0.95];
+            : normalBg;
+        [sender setTitleColor:(isOn ? [UIColor whiteColor] : normalText) forState:UIControlStateNormal];
     }
     objc_setAssociatedObject(sender, "isOn", @(isOn), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     short keyCode = [objc_getAssociatedObject(sender, "keyCode") shortValue];
@@ -1211,12 +1581,19 @@ static const CGFloat kBaseKbHeight = 264.0f;
 
 #if !TARGET_OS_TV
     if (threeFingerActive && !threeFingerSwipeTriggered && [[event allTouches] count] == 3) {
-        CGFloat sumX = 0;
+        CGFloat sumX = 0, sumY = 0;
         for (UITouch *t in [event allTouches]) {
-            sumX += [t locationInView:self].x;
+            CGPoint p = [t locationInView:self];
+            sumX += p.x;
+            sumY += p.y;
         }
         CGFloat dx = (sumX / 3.0f) - threeFingerStartX;
-        if (fabs(dx) >= 55.0f) {
+        CGFloat dy = (sumY / 3.0f) - threeFingerStartY;
+        CGFloat drift = hypotf(dx, dy);
+        if (drift > threeFingerMaxDrift) {
+            threeFingerMaxDrift = drift;
+        }
+        if (fabs(dx) >= 55.0f && fabs(dx) > fabs(dy) * 1.4f) {
             threeFingerSwipeTriggered = YES;
             // Natural direction: swipe left -> next fullscreen space (Ctrl+Right); swipe right -> previous (Ctrl+Left)
             [self sendMacSpaceSwitchDirectionRight:(dx < 0)];
@@ -1292,9 +1669,11 @@ static const CGFloat kBaseKbHeight = 264.0f;
 #if !TARGET_OS_TV
     if (threeFingerActive && [[event allTouches] count] == [touches count]) {
         BOOL wasSwipe = threeFingerSwipeTriggered;
+        CFTimeInterval elapsed = CACurrentMediaTime() - threeFingerStartTime;
+        CGFloat drift = threeFingerMaxDrift;
         threeFingerActive = NO;
         threeFingerSwipeTriggered = NO;
-        if (!wasSwipe) {
+        if (!wasSwipe && [Utils threeFingerKeyboardToggleEnabled] && elapsed < 0.28 && drift < 16.0f) {
             [self toggleKeyboardVisibility];
         }
     }

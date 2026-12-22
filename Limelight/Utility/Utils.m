@@ -7,6 +7,7 @@
 //
 
 #import "Utils.h"
+#import <Security/Security.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -123,6 +124,24 @@ NSString * const NNThemeDidChangeNotification = @"NNThemeDidChangeNotification";
     }];
 }
 
++ (UIColor *) nnGroupedCardBackgroundColor {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
+            return [UIColor whiteColor];
+        }
+        return [UIColor colorWithRed:0.145 green:0.153 blue:0.175 alpha:0.95];
+    }];
+}
+
++ (UIColor *) nnSeparatorColor {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
+            return [UIColor colorWithWhite:0.0 alpha:0.08];
+        }
+        return [UIColor colorWithWhite:1.0 alpha:0.10];
+    }];
+}
+
 + (UIColor *) nnCardBorderColor {
     return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull tc) {
         if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
@@ -168,6 +187,58 @@ NSString * const NNThemeDidChangeNotification = @"NNThemeDidChangeNotification";
     }];
 }
 
++ (UIImage *) nnTrackImageWithColor:(UIColor *)color height:(CGFloat)h {
+    CGSize size = CGSizeMake(h * 3.0f, h);
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+    UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext * _Nonnull ctx) {
+        UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, size.width, size.height) cornerRadius:h / 2.0f];
+        [color setFill];
+        [path fill];
+    }];
+    return [img resizableImageWithCapInsets:UIEdgeInsetsMake(0, h / 2.0f, 0, h / 2.0f)];
+}
+
++ (UIImage *) nnSliderThumbImage {
+    static UIImage *cachedThumb = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        CGSize size = CGSizeMake(30.0f, 30.0f);
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+        cachedThumb = [renderer imageWithActions:^(UIGraphicsImageRendererContext * _Nonnull ctx) {
+            CGContextRef cg = ctx.CGContext;
+            CGRect circle = CGRectMake(3.0f, 2.0f, 24.0f, 24.0f);
+            CGContextSaveGState(cg);
+            CGContextSetShadowWithColor(cg, CGSizeMake(0, 2.0f), 4.0f, [UIColor colorWithWhite:0.0 alpha:0.24].CGColor);
+            [[UIColor whiteColor] setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:circle] fill];
+            CGContextRestoreGState(cg);
+            [[UIColor colorWithWhite:0.0 alpha:0.08] setStroke];
+            UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, 0.25f, 0.25f)];
+            ring.lineWidth = 0.5f;
+            [ring stroke];
+        }];
+    });
+    return cachedThumb;
+}
+
++ (void) styleIOSSlider:(UISlider *)slider {
+    BOOL light = (slider.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
+    UIColor *blue = light
+        ? [UIColor colorWithRed:0.0 green:0.478 blue:1.0 alpha:1.0]
+        : [UIColor colorWithRed:0.039 green:0.518 blue:1.0 alpha:1.0];
+    UIColor *muted = light
+        ? [UIColor colorWithWhite:0.0 alpha:0.12]
+        : [UIColor colorWithWhite:1.0 alpha:0.18];
+    [slider setMinimumTrackImage:[self nnTrackImageWithColor:blue height:5.0f] forState:UIControlStateNormal];
+    [slider setMaximumTrackImage:[self nnTrackImageWithColor:muted height:5.0f] forState:UIControlStateNormal];
+    [slider setThumbImage:[self nnSliderThumbImage] forState:UIControlStateNormal];
+    [slider setThumbImage:[self nnSliderThumbImage] forState:UIControlStateHighlighted];
+}
+
++ (void) styleIOSSwitch:(UISwitch *)sw {
+    sw.onTintColor = [UIColor systemGreenColor];
+}
+
 + (NSInteger) keyboardMode {
     return [[NSUserDefaults standardUserDefaults] integerForKey:@"MLKeyboardMode"] == 1 ? 1 : 0;
 }
@@ -195,12 +266,117 @@ NSString * const NNThemeDidChangeNotification = @"NNThemeDidChangeNotification";
     [[NSUserDefaults standardUserDefaults] setBool:show forKey:@"MLFloatingKeyboardShowNumpad"];
 }
 
++ (BOOL) threeFingerKeyboardToggleEnabled {
+    NSNumber *val = [[NSUserDefaults standardUserDefaults] objectForKey:@"MLThreeFingerKeyboardToggle"];
+    return (val == nil) ? NO : [val boolValue]; // Default OFF to avoid accidental keyboard popups
+}
+
++ (void) setThreeFingerKeyboardToggleEnabled:(BOOL)enabled {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:@"MLThreeFingerKeyboardToggle"];
+}
+
 + (NSInteger) selectedDisplayIndex {
     return [[NSUserDefaults standardUserDefaults] integerForKey:@"MLSelectedDisplayIndex"] == 1 ? 1 : 0;
 }
 
 + (void) setSelectedDisplayIndex:(NSInteger)index {
     [[NSUserDefaults standardUserDefaults] setInteger:(index == 1 ? 1 : 0) forKey:@"MLSelectedDisplayIndex"];
+}
+
+static NSString * const kNNWebHostsDefaultsKey = @"NNWebHostsList";
+static NSString * const kNNWebKeychainService = @"com.nnremote.webhost.credentials";
+
++ (NSArray<NSDictionary *> *) savedWebHosts {
+    NSArray *raw = [[NSUserDefaults standardUserDefaults] arrayForKey:kNNWebHostsDefaultsKey];
+    if (![raw isKindOfClass:[NSArray class]]) {
+        return @[];
+    }
+    return raw;
+}
+
++ (void) saveWebHost:(NSDictionary *)hostDict {
+    if (hostDict == nil || [hostDict[@"id"] length] == 0) {
+        return;
+    }
+    NSMutableArray *list = [NSMutableArray arrayWithArray:[self savedWebHosts]];
+    NSString *targetId = hostDict[@"id"];
+    NSInteger foundIdx = NSNotFound;
+    for (NSInteger i = 0; i < list.count; i++) {
+        if ([list[i][@"id"] isEqualToString:targetId]) {
+            foundIdx = i;
+            break;
+        }
+    }
+    if (foundIdx != NSNotFound) {
+        list[foundIdx] = hostDict;
+    } else {
+        [list addObject:hostDict];
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:list forKey:kNNWebHostsDefaultsKey];
+}
+
++ (void) removeWebHostWithId:(NSString *)hostId {
+    if (hostId.length == 0) return;
+    NSMutableArray *list = [NSMutableArray arrayWithArray:[self savedWebHosts]];
+    NSMutableArray *filtered = [NSMutableArray array];
+    for (NSDictionary *d in list) {
+        if (![d[@"id"] isEqualToString:hostId]) {
+            [filtered addObject:d];
+        }
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:filtered forKey:kNNWebHostsDefaultsKey];
+    [self deleteCredentialsForWebHostId:hostId];
+}
+
++ (void) saveCredentialsForWebHostId:(NSString *)hostId username:(NSString *)username password:(NSString *)password {
+    if (hostId.length == 0) return;
+    NSDictionary *payload = @{
+        @"username": username ?: @"",
+        @"password": password ?: @""
+    };
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (jsonData == nil) return;
+
+    NSDictionary *query = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: kNNWebKeychainService,
+        (__bridge id)kSecAttrAccount: hostId
+    };
+    SecItemDelete((__bridge CFDictionaryRef)query);
+
+    NSMutableDictionary *addItem = [query mutableCopy];
+    addItem[(__bridge id)kSecValueData] = jsonData;
+    addItem[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlock;
+    SecItemAdd((__bridge CFDictionaryRef)addItem, NULL);
+}
+
++ (NSDictionary<NSString *, NSString *> *) credentialsForWebHostId:(NSString *)hostId {
+    if (hostId.length == 0) return nil;
+    NSDictionary *query = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: kNNWebKeychainService,
+        (__bridge id)kSecAttrAccount: hostId,
+        (__bridge id)kSecReturnData: @YES,
+        (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne
+    };
+    CFTypeRef result = NULL;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+    if (status != errSecSuccess || result == NULL) {
+        return nil;
+    }
+    NSData *data = (__bridge_transfer NSData *)result;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [obj isKindOfClass:[NSDictionary class]] ? obj : nil;
+}
+
++ (void) deleteCredentialsForWebHostId:(NSString *)hostId {
+    if (hostId.length == 0) return;
+    NSDictionary *query = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: kNNWebKeychainService,
+        (__bridge id)kSecAttrAccount: hostId
+    };
+    SecItemDelete((__bridge CFDictionaryRef)query);
 }
 #else
 NSString * const NNThemeDidChangeNotification = @"NNThemeDidChangeNotification";

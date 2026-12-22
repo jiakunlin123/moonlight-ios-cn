@@ -6,6 +6,9 @@
 //
 
 @import ImageIO;
+#if !TARGET_OS_TV
+@import WebKit;
+#endif
 
 #import "MainFrameViewController.h"
 #import "CryptoManager.h"
@@ -37,6 +40,337 @@
 
 #include <Limelight.h>
 
+#if !TARGET_OS_TV
+@interface NNWeakScriptMessageHandler : NSObject <WKScriptMessageHandler>
+@property (nonatomic, weak) id<WKScriptMessageHandler> delegate;
+- (instancetype)initWithDelegate:(id<WKScriptMessageHandler>)delegate;
+@end
+
+@implementation NNWeakScriptMessageHandler
+- (instancetype)initWithDelegate:(id<WKScriptMessageHandler>)delegate {
+    self = [super init];
+    if (self) _delegate = delegate;
+    return self;
+}
+- (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
+    [self.delegate userContentController:userContentController didReceiveScriptMessage:message];
+}
+@end
+
+@interface NNWebHostViewController : UIViewController <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
+@property (nonatomic, copy) NSDictionary *webHost;
+@end
+
+@implementation NNWebHostViewController {
+    WKWebView *_webView;
+    UIView *_topBar;
+    UIVisualEffectView *_topBarBlur;
+    UILabel *_titleLabel;
+    UIProgressView *_progressView;
+    BOOL _autoFilledCurrentLoad;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [Utils nnCanvasBackgroundColor];
+
+    WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    config.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+    config.allowsInlineMediaPlayback = YES;
+    config.allowsPictureInPictureMediaPlayback = YES;
+    config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+    config.defaultWebpagePreferences.preferredContentMode = WKContentModeDesktop;
+
+    WKUserContentController *ucc = [[WKUserContentController alloc] init];
+    NNWeakScriptMessageHandler *weakHandler = [[NNWeakScriptMessageHandler alloc] initWithDelegate:self];
+    [ucc addScriptMessageHandler:weakHandler name:@"nnSaveCreds"];
+
+    // Capture login credentials on form submit/login click, and expose React/Vue-safe autofill helper
+    NSString *js = @"(function(){\n"
+    "if(window.__nnHooked) return; window.__nnHooked = true;\n"
+    "function isVisible(el){ if(!el) return false; var r = el.getBoundingClientRect(); return r.width > 8 && r.height > 8 && getComputedStyle(el).visibility !== 'hidden'; }\n"
+    "function findLoginInputs(){\n"
+    "  var pwds = Array.from(document.querySelectorAll('input[type=\"password\"]')).filter(isVisible);\n"
+    "  if(!pwds.length) return null;\n"
+    "  var pwd = pwds[0];\n"
+    "  var scope = pwd.closest('form') || document;\n"
+    "  var all = Array.from(scope.querySelectorAll('input')).filter(isVisible);\n"
+    "  var user = null;\n"
+    "  for(var i=0;i<all.length;i++){\n"
+    "    var el = all[i];\n"
+    "    if(el === pwd) break;\n"
+    "    var t = (el.type||'text').toLowerCase();\n"
+    "    if(t==='text'||t==='email'||t==='tel'||t==='search'||t==='') user = el;\n"
+    "  }\n"
+    "  return {user:user, pwd:pwd};\n"
+    "}\n"
+    "function setNativeVal(el, val){\n"
+    "  if(!el) return;\n"
+    "  var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;\n"
+    "  setter.call(el, val);\n"
+    "  el.dispatchEvent(new Event('input', {bubbles:true}));\n"
+    "  el.dispatchEvent(new Event('change', {bubbles:true}));\n"
+    "}\n"
+    "function captureNow(){\n"
+    "  var f = findLoginInputs();\n"
+    "  if(f && f.user && f.pwd && f.user.value && f.pwd.value){\n"
+    "    try{ window.webkit.messageHandlers.nnSaveCreds.postMessage({username:f.user.value, password:f.pwd.value}); }catch(e){}\n"
+    "  }\n"
+    "}\n"
+    "document.addEventListener('submit', captureNow, true);\n"
+    "document.addEventListener('click', function(e){\n"
+    "  var b = e.target && e.target.closest ? e.target.closest('button, [role=\"button\"], input[type=\"submit\"]') : null;\n"
+    "  if(b) captureNow();\n"
+    "}, true);\n"
+    "document.addEventListener('keydown', function(e){ if(e.key === 'Enter') captureNow(); }, true);\n"
+    "window.__nnFillCreds = function(u, p){\n"
+    "  var f = findLoginInputs();\n"
+    "  if(!f || !f.pwd) return false;\n"
+    "  if(f.user && u) setNativeVal(f.user, u);\n"
+    "  if(p) setNativeVal(f.pwd, p);\n"
+    "  return true;\n"
+    "};\n"
+    "})();";
+    WKUserScript *script = [[WKUserScript alloc] initWithSource:js injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:NO];
+    [ucc addUserScript:script];
+    config.userContentController = ucc;
+
+    // Top bar
+    _topBar = [[UIView alloc] initWithFrame:CGRectZero];
+    [self.view addSubview:_topBar];
+
+    BOOL light = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
+    _topBarBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:(light ? UIBlurEffectStyleSystemChromeMaterialLight : UIBlurEffectStyleSystemChromeMaterialDark)]];
+    [_topBar addSubview:_topBarBlur];
+
+    UIButton *closeBtn = [self makeBarButton:@"‹ 返回" action:@selector(closeTapped) bold:YES];
+    UIButton *backBtn = [self makeBarButton:@"◀" action:@selector(goBackTapped) bold:NO];
+    UIButton *fwdBtn = [self makeBarButton:@"▶" action:@selector(goForwardTapped) bold:NO];
+    UIButton *reloadBtn = [self makeBarButton:@"↻" action:@selector(reloadTapped) bold:NO];
+    UIButton *credsBtn = [self makeBarButton:@"账号密码" action:@selector(manageCredentialsTapped) bold:NO];
+    UIButton *safariBtn = [self makeBarButton:@"Safari" action:@selector(openInSafariTapped) bold:NO];
+    closeBtn.tag = 101; backBtn.tag = 102; fwdBtn.tag = 103; reloadBtn.tag = 104; credsBtn.tag = 105; safariBtn.tag = 106;
+    for (UIButton *b in @[closeBtn, backBtn, fwdBtn, reloadBtn, credsBtn, safariBtn]) {
+        [_topBar addSubview:b];
+    }
+
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.text = [self.webHost[@"name"] length] > 0 ? self.webHost[@"name"] : @"飞牛 NAS";
+    _titleLabel.font = [UIFont systemFontOfSize:15.5f weight:UIFontWeightSemibold];
+    _titleLabel.textColor = [Utils nnPrimaryTextColor];
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    [_topBar addSubview:_titleLabel];
+
+    _progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleBar];
+    _progressView.progressTintColor = [Utils nnAccentBlueColor];
+    _progressView.trackTintColor = [UIColor clearColor];
+    [_topBar addSubview:_progressView];
+
+    _webView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
+    _webView.navigationDelegate = self;
+    _webView.UIDelegate = self;
+    _webView.allowsBackForwardNavigationGestures = YES;
+    _webView.customUserAgent = @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
+    [_webView addObserver:self forKeyPath:@"estimatedProgress" options:NSKeyValueObservingOptionNew context:nil];
+    [self.view addSubview:_webView];
+
+    NSString *urlStr = self.webHost[@"url"] ?: @"https://nas.linnn123.site";
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (url != nil) {
+        [_webView loadRequest:[NSURLRequest requestWithURL:url]];
+    }
+}
+
+- (void)dealloc {
+    [_webView removeObserver:self forKeyPath:@"estimatedProgress"];
+    [_webView.configuration.userContentController removeScriptMessageHandlerForName:@"nnSaveCreds"];
+}
+
+- (UIButton *)makeBarButton:(NSString *)title action:(SEL)action bold:(BOOL)bold {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:(bold ? 15.0f : 13.5f) weight:(bold ? UIFontWeightSemibold : UIFontWeightMedium)];
+    [b setTitleColor:[Utils nnPrimaryTextColor] forState:UIControlStateNormal];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat topInset = self.view.safeAreaInsets.top;
+    CGFloat barH = 44.0f + topInset;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    _topBar.frame = CGRectMake(0, 0, w, barH);
+    _topBarBlur.frame = _topBar.bounds;
+
+    CGFloat by = topInset + 4.0f;
+    [_topBar viewWithTag:101].frame = CGRectMake(12, by, 62, 36);
+    [_topBar viewWithTag:102].frame = CGRectMake(78, by, 34, 36);
+    [_topBar viewWithTag:103].frame = CGRectMake(114, by, 34, 36);
+    [_topBar viewWithTag:104].frame = CGRectMake(150, by, 34, 36);
+    [_topBar viewWithTag:106].frame = CGRectMake(w - 66, by, 56, 36);
+    [_topBar viewWithTag:105].frame = CGRectMake(w - 144, by, 74, 36);
+    _titleLabel.frame = CGRectMake(192, by, MAX(40, w - 344), 36);
+    _progressView.frame = CGRectMake(0, barH - 2.0f, w, 2.0f);
+    _webView.frame = CGRectMake(0, barH, w, MAX(0, h - barH));
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if ([keyPath isEqualToString:@"estimatedProgress"]) {
+        float p = (float)_webView.estimatedProgress;
+        _progressView.hidden = (p >= 1.0f);
+        [_progressView setProgress:(p >= 1.0f ? 0.0f : p) animated:YES];
+    }
+}
+
+- (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
+    if ([message.name isEqualToString:@"nnSaveCreds"] && [message.body isKindOfClass:[NSDictionary class]]) {
+        BOOL remember = (self.webHost[@"rememberCredentials"] == nil) ? YES : [self.webHost[@"rememberCredentials"] boolValue];
+        if (!remember) return;
+        NSString *u = message.body[@"username"];
+        NSString *p = message.body[@"password"];
+        NSString *hostId = self.webHost[@"id"];
+        if (hostId.length > 0 && u.length > 0 && p.length > 0) {
+            [Utils saveCredentialsForWebHostId:hostId username:u password:p];
+        }
+    }
+}
+
+- (void)attemptAutofillSavedCredentialsWithRemainingRetries:(NSInteger)retries {
+    NSString *hostId = self.webHost[@"id"];
+    NSDictionary *creds = [Utils credentialsForWebHostId:hostId];
+    NSString *u = creds[@"username"];
+    NSString *p = creds[@"password"];
+    if (u.length == 0 || p.length == 0) return;
+
+    NSData *uJson = [NSJSONSerialization dataWithJSONObject:@[u, p] options:0 error:nil];
+    if (!uJson) return;
+    NSString *arrStr = [[NSString alloc] initWithData:uJson encoding:NSUTF8StringEncoding];
+    NSString *call = [NSString stringWithFormat:@"(function(){var a=%@; return window.__nnFillCreds ? window.__nnFillCreds(a[0], a[1]) : false;})();", arrStr];
+    __weak typeof(self) weakSelf = self;
+    [_webView evaluateJavaScript:call completionHandler:^(id result, NSError *error) {
+        BOOL filled = [result boolValue];
+        if (filled) {
+            if (weakSelf) weakSelf->_autoFilledCurrentLoad = YES;
+        } else if (retries > 0 && weakSelf != nil) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (weakSelf && !weakSelf->_autoFilledCurrentLoad) {
+                    [weakSelf attemptAutofillSavedCredentialsWithRemainingRetries:(retries - 1)];
+                }
+            });
+        }
+    }];
+}
+
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    _autoFilledCurrentLoad = NO;
+}
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    BOOL remember = (self.webHost[@"rememberCredentials"] == nil) ? YES : [self.webHost[@"rememberCredentials"] boolValue];
+    if (remember) {
+        // Retry briefly while fnOS Vue/React SPA mounts login fields
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self attemptAutofillSavedCredentialsWithRemainingRetries:3];
+        });
+    }
+}
+
+- (void)webView:(WKWebView *)webView didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable))completionHandler {
+    if ([challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust] &&
+        challenge.protectionSpace.serverTrust != NULL) {
+        // Allow self-signed certificates commonly used on local LAN NAS endpoints (e.g. https://10.0.0.x:5667)
+        NSURLCredential *cred = [NSURLCredential credentialForTrust:challenge.protectionSpace.serverTrust];
+        completionHandler(NSURLSessionAuthChallengeUseCredential, cred);
+    } else {
+        completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+    }
+}
+
+- (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration forNavigationAction:(WKNavigationAction *)navigationAction windowFeatures:(WKWindowFeatures *)windowFeatures {
+    if (navigationAction.targetFrame == nil && navigationAction.request.URL != nil) {
+        [webView loadRequest:navigationAction.request];
+    }
+    return nil;
+}
+
+- (void)closeTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)goBackTapped {
+    if ([_webView canGoBack]) [_webView goBack];
+}
+
+- (void)goForwardTapped {
+    if ([_webView canGoForward]) [_webView goForward];
+}
+
+- (void)reloadTapped {
+    [_webView reload];
+}
+
+- (void)openInSafariTapped {
+    NSURL *u = _webView.URL ?: [NSURL URLWithString:self.webHost[@"url"] ?: @""];
+    if (u != nil) {
+        [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:nil];
+    }
+}
+
+- (void)manageCredentialsTapped {
+    NSString *hostId = self.webHost[@"id"];
+    NSDictionary *creds = [Utils credentialsForWebHostId:hostId];
+    BOOL hasCreds = ([creds[@"username"] length] > 0 && [creds[@"password"] length] > 0);
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"飞牛 NAS 账号管理"
+                                                                   message:(hasCreds ? [NSString stringWithFormat:@"已加密记住账号：%@", creds[@"username"]] : @"尚未保存账号密码，首次在网页登录时将自动记住")
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    if (hasCreds) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"立即填充已记住的账号密码" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+            self->_autoFilledCurrentLoad = NO;
+            [self attemptAutofillSavedCredentialsWithRemainingRetries:1];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:(hasCreds ? @"修改保存的账号密码" : @"手动输入并记住账号密码") style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        UIAlertController *edit = [UIAlertController alertControllerWithTitle:@"设置记住的账号密码" message:@"凭据将加密保存在本机 iOS 钥匙串中" preferredStyle:UIAlertControllerStyleAlert];
+        [edit addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.placeholder = @"飞牛 NAS 账号";
+            tf.text = creds[@"username"] ?: @"";
+            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        }];
+        [edit addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.placeholder = @"飞牛 NAS 密码";
+            tf.text = creds[@"password"] ?: @"";
+            tf.secureTextEntry = YES;
+        }];
+        [edit addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [edit addAction:[UIAlertAction actionWithTitle:@"保存并填充" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull a) {
+            NSString *u = [edit.textFields[0].text trim];
+            NSString *p = edit.textFields[1].text ?: @"";
+            if (u.length > 0 && p.length > 0) {
+                [Utils saveCredentialsForWebHostId:hostId username:u password:p];
+                self->_autoFilledCurrentLoad = NO;
+                [self attemptAutofillSavedCredentialsWithRemainingRetries:1];
+            }
+        }]];
+        [self presentViewController:edit animated:YES completion:nil];
+    }]];
+    if (hasCreds) {
+        [sheet addAction:[UIAlertAction actionWithTitle:@"清除已记住的账号密码" style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
+            [Utils deleteCredentialsForWebHostId:hostId];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = [_topBar viewWithTag:105] ?: _topBar;
+    sheet.popoverPresentationController.sourceRect = sheet.popoverPresentationController.sourceView.bounds;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+@end
+#endif
+
 @implementation MainFrameViewController {
     NSOperationQueue* _opQueue;
     TemporaryHost* _selectedHost;
@@ -56,6 +390,9 @@
     BOOL _largeAppTiles;
     BOOL _directStreamPending;
     CAGradientLayer* _studioAmbientLayer;
+#if !TARGET_OS_TV
+    UIRefreshControl* _hostRefreshControl;
+#endif
 #if TARGET_OS_TV
     UITapGestureRecognizer* _menuRecognizer;
 #endif
@@ -201,7 +538,7 @@ static NSMutableSet* hostList;
     if (_selectedHost != nil) {
         self.title = _selectedHost.name;
     }
-    else if ([hostList count] == 0) {
+    else if ([hostList count] == 0 && [Utils savedWebHosts].count == 0) {
         self.title = @"NN远程 · 搜索局域网主机...";
     }
     else {
@@ -700,10 +1037,147 @@ static NSMutableSet* hostList;
 
 - (void) addHostClicked {
     Log(LOG_D, @"Clicked add host");
-    UIAlertController* alertController = [UIAlertController alertControllerWithTitle:@"手动添加主机" message:@"如果未能自动发现电脑，\n请输入主机的 IP 地址" preferredStyle:UIAlertControllerStyleAlert];
+#if !TARGET_OS_TV
+    UIAlertController *choice = [UIAlertController alertControllerWithTitle:@"添加主机"
+                                                                    message:@"选择要添加的设备类型"
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+    [choice addAction:[UIAlertAction actionWithTitle:@"电脑主机（Sunshine / Moonlight）" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        [self promptAddSunshineHost];
+    }]];
+    [choice addAction:[UIAlertAction actionWithTitle:@"飞牛 NAS（Web 端 · 记住账号密码）" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        [self promptEditWebHost:nil];
+    }]];
+    [choice addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [[self activeViewController] presentViewController:choice animated:YES completion:nil];
+#else
+    [self promptAddSunshineHost];
+#endif
+}
+
+#if !TARGET_OS_TV
+- (NSString *)normalizedWebUrlString:(NSString *)raw {
+    NSString *s = [raw trim];
+    if (s.length == 0) return @"";
+    if (![s.lowercaseString hasPrefix:@"http://"] && ![s.lowercaseString hasPrefix:@"https://"]) {
+        if ([s hasPrefix:@"10."] || [s hasPrefix:@"192.168."] || [s hasPrefix:@"172."] || [s hasPrefix:@"100."] || [s containsString:@":5666"]) {
+            s = [@"http://" stringByAppendingString:s];
+        } else {
+            s = [@"https://" stringByAppendingString:s];
+        }
+    }
+    return s;
+}
+
+- (void)promptEditWebHost:(NSDictionary *)existing {
+    BOOL isNew = (existing == nil);
+    NSString *hostId = existing[@"id"] ?: [[NSUUID UUID] UUIDString];
+    NSDictionary *creds = isNew ? nil : [Utils credentialsForWebHostId:hostId];
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:(isNew ? @"添加飞牛 NAS（Web 端）" : @"编辑飞牛 NAS")
+                                                                   message:@"输入访问地址；账号密码可选（加密存入钥匙串，首次在网页登录也会自动记住）"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"显示名称（例如：飞牛 NAS）";
+        tf.text = isNew ? @"飞牛 NAS" : (existing[@"name"] ?: @"飞牛 NAS");
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"网址（如 https://nas.linnn123.site）";
+        tf.text = isNew ? @"https://nas.linnn123.site" : (existing[@"url"] ?: @"");
+        tf.keyboardType = UIKeyboardTypeURL;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"飞牛账号（可选，也可登录后自动记住）";
+        tf.text = creds[@"username"] ?: @"";
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"飞牛密码（可选）";
+        tf.text = creds[@"password"] ?: @"";
+        tf.secureTextEntry = YES;
+    }];
+
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        NSString *name = [alert.textFields[0].text trim];
+        if (name.length == 0) name = @"飞牛 NAS";
+        NSString *url = [self normalizedWebUrlString:alert.textFields[1].text];
+        if (url.length == 0) return;
+
+        NSDictionary *dict = @{
+            @"id": hostId,
+            @"name": name,
+            @"url": url,
+            @"type": @"feiniu",
+            @"rememberCredentials": @YES
+        };
+        [Utils saveWebHost:dict];
+
+        NSString *user = [alert.textFields[2].text trim];
+        NSString *pass = alert.textFields[3].text ?: @"";
+        if (user.length > 0 && pass.length > 0) {
+            [Utils saveCredentialsForWebHostId:hostId username:user password:pass];
+        }
+        [self updateHosts];
+    }]];
+    [[self activeViewController] presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)webHostClicked:(NSDictionary *)webHost view:(UIView *)view {
+    if (currentPosition != FrontViewPositionLeft) {
+        [[self revealViewController] revealToggleAnimated:NO];
+    }
+    NNWebHostViewController *webVC = [[NNWebHostViewController alloc] init];
+    webVC.webHost = webHost;
+    webVC.modalPresentationStyle = UIModalPresentationFullScreen;
+    [[self activeViewController] presentViewController:webVC animated:YES completion:nil];
+}
+
+- (void)webHostLongClicked:(NSDictionary *)webHost view:(UIView *)view {
+    NSString *name = webHost[@"name"] ?: @"飞牛 NAS";
+    NSString *url = webHost[@"url"] ?: @"";
+    NSString *hostId = webHost[@"id"];
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:name message:url preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"打开飞牛 Web" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        [self webHostClicked:webHost view:view];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"编辑地址与账号密码" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        [self promptEditWebHost:webHost];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"清除已记住的账号密码" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        [Utils deleteCredentialsForWebHostId:hostId];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"移除主机" style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
+        [Utils removeWebHostWithId:hostId];
+        [self updateHosts];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = view;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(view.bounds.size.width / 2.0, view.bounds.size.height / 2.0, 1.0, 1.0);
+    [[self activeViewController] presentViewController:sheet animated:YES completion:nil];
+}
+#endif
+
+- (void) promptAddSunshineHost {
+    UIAlertController* alertController = [UIAlertController alertControllerWithTitle:@"手动添加电脑主机" message:@"如果未能自动发现电脑，\n请输入主机的 IP 地址" preferredStyle:UIAlertControllerStyleAlert];
     [alertController addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alertController addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
         NSString* hostAddress = [((UITextField*)[[alertController textFields] objectAtIndex:0]).text trim];
+#if !TARGET_OS_TV
+        NSString *lower = hostAddress.lowercaseString;
+        if ([lower hasPrefix:@"http://"] || [lower hasPrefix:@"https://"] || [lower containsString:@":5666"] || [lower hasPrefix:@"nas."]) {
+            NSDictionary *prefill = @{
+                @"id": [[NSUUID UUID] UUIDString],
+                @"name": @"飞牛 NAS",
+                @"url": [self normalizedWebUrlString:hostAddress]
+            };
+            [self promptEditWebHost:prefill];
+            return;
+        }
+#endif
         [self showLoadingFrame:^{
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
                 [self->_discMan discoverHost:hostAddress withCallback:^(TemporaryHost* host, NSString* error){
@@ -737,6 +1211,7 @@ static NSMutableSet* hostList;
         }];
     }]];
     [alertController addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.placeholder = @"如 10.0.0.202 或 100.x.x.x";
         textField.autocorrectionType = UITextAutocorrectionTypeNo;
         textField.spellCheckingType = UITextSpellCheckingTypeNo;
         textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -1219,6 +1694,15 @@ static NSMutableSet* hostList;
     hostScrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [hostScrollView setShowsHorizontalScrollIndicator:NO];
     hostScrollView.delaysContentTouches = NO;
+#if !TARGET_OS_TV
+    hostScrollView.alwaysBounceVertical = YES;
+    _hostRefreshControl = [[UIRefreshControl alloc] init];
+    _hostRefreshControl.attributedTitle = [[NSAttributedString alloc] initWithString:@"下拉刷新主机状态"
+                                                                          attributes:@{NSForegroundColorAttributeName: [Utils nnSecondaryTextColor],
+                                                                                       NSFontAttributeName: [UIFont systemFontOfSize:12.5f weight:UIFontWeightMedium]}];
+    [_hostRefreshControl addTarget:self action:@selector(handleHostPullToRefresh:) forControlEvents:UIControlEventValueChanged];
+    hostScrollView.refreshControl = _hostRefreshControl;
+#endif
     
     self.collectionView.delaysContentTouches = NO;
     self.collectionView.allowsMultipleSelection = NO;
@@ -1451,9 +1935,47 @@ static NSMutableSet* hostList;
 #endif
 }
 
+#if !TARGET_OS_TV
+- (void)handleHostPullToRefresh:(UIRefreshControl *)sender {
+    UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [haptic impactOccurred];
+
+    [_discMan stopDiscovery];
+    [_discMan resetDiscoveryState];
+    [_discMan startDiscovery];
+
+    // Actively re-probe each saved host on background queue so offline->online transitions appear right away
+    NSArray *hostsCopy;
+    @synchronized(hostList) {
+        hostsCopy = [hostList allObjects];
+    }
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        for (TemporaryHost *host in hostsCopy) {
+            HttpManager *hMan = [[HttpManager alloc] initWithHost:host];
+            ServerInfoResponse *resp = [[ServerInfoResponse alloc] init];
+            [hMan executeRequestSynchronously:[HttpRequest requestForResponse:resp withUrlRequest:[hMan newHttpServerInfoRequest]]];
+            if ([resp isStatusOk]) {
+                [resp populateHost:host];
+                host.state = StateOnline;
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self updateHosts];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [sender endRefreshing];
+            });
+        });
+    });
+}
+#endif
+
 - (void)updateHosts {
     Log(LOG_I, @"Updating hosts...");
-    [[hostScrollView subviews] makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    for (UIView *sub in [hostScrollView.subviews copy]) {
+        if ([sub isKindOfClass:[UIComputerView class]]) {
+            [sub removeFromSuperview];
+        }
+    }
     UIComputerView* addComp = [[UIComputerView alloc] initForAddWithCallback:self];
     UIComputerView* compView;
     float prevEdge = -1;
@@ -1474,6 +1996,15 @@ static NSMutableSet* hostList;
             }
         }
     }
+
+#if !TARGET_OS_TV
+    for (NSDictionary *webHost in [Utils savedWebHosts]) {
+        UIComputerView *webViewCard = [[UIComputerView alloc] initWithWebHost:webHost andCallback:self];
+        webViewCard.center = CGPointMake([self getCompViewX:webViewCard addComp:addComp prevEdge:prevEdge], hostScrollView.frame.size.height / 2);
+        prevEdge = webViewCard.frame.origin.x + webViewCard.frame.size.width;
+        [hostScrollView addSubview:webViewCard];
+    }
+#endif
     
     // Create or delete host shortcuts as needed
     [self updateHostShortcuts];

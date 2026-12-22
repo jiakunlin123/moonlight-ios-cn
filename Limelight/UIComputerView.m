@@ -8,6 +8,7 @@
 
 @implementation UIComputerView {
     TemporaryHost* _host;
+    NSDictionary* _webHost;
     BOOL _isAddCard;
     id<HostCallback> _callback;
 
@@ -101,6 +102,8 @@ static const float REFRESH_CYCLE = 2.0f;
     }
     if (_host != nil) {
         [self updateContentsForHost:_host];
+    } else if (_webHost != nil) {
+        [self updateContentsForWebHost:_webHost];
     }
 }
 
@@ -278,6 +281,117 @@ static const float REFRESH_CYCLE = 2.0f;
     return self;
 }
 
+#if !TARGET_OS_TV
+- (UIImage *)nasHardwareIconImage {
+    UIImage *nas = [UIImage imageNamed:@"FeiniuNasIcon"];
+    if (nas != nil) {
+        return nas;
+    }
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:52 weight:UIImageSymbolWeightLight];
+    UIImage *sym = [UIImage systemImageNamed:@"externaldrive.connected.to.line.below.fill" withConfiguration:cfg]
+                ?: [UIImage systemImageNamed:@"server.rack" withConfiguration:cfg];
+    return [sym imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+- (id)initWithWebHost:(NSDictionary *)webHost andCallback:(id<HostCallback>)callback {
+    self = [self initBaseCardAsAdd:NO];
+    if (!self) return nil;
+    _webHost = [webHost copy];
+    _callback = callback;
+
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
+
+    _statusDot = [[UIView alloc] initWithFrame:CGRectMake(w - 72, 20, 8, 8)];
+    _statusDot.layer.cornerRadius = 4.0f;
+    [_cardView addSubview:_statusDot];
+
+    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 60, 15, 44, 18)];
+    _statusLabel.font = [UIFont systemFontOfSize:12.0f weight:UIFontWeightSemibold];
+    _statusLabel.textAlignment = NSTextAlignmentLeft;
+    [_cardView addSubview:_statusLabel];
+
+    CGFloat iconSize = isPad ? 96.0f : 72.0f;
+    CGFloat iconY = isPad ? 42.0f : 32.0f;
+    _deviceIconView = [[UIImageView alloc] initWithFrame:CGRectMake((w - iconSize) / 2.0f, iconY, iconSize, iconSize)];
+    _deviceIconView.contentMode = UIViewContentModeScaleAspectFit;
+    _deviceIconView.image = [self nasHardwareIconImage];
+    [_cardView addSubview:_deviceIconView];
+
+    CGFloat titleY = CGRectGetMaxY(_deviceIconView.frame) + (isPad ? 10.0f : 6.0f);
+    _hostLabel = [[UILabel alloc] initWithFrame:CGRectMake(18, titleY, w - 36, 26)];
+    _hostLabel.font = [UIFont systemFontOfSize:(isPad ? 20.0f : 17.0f) weight:UIFontWeightSemibold];
+    _hostLabel.textAlignment = NSTextAlignmentCenter;
+    _hostLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_cardView addSubview:_hostLabel];
+
+    _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, CGRectGetMaxY(_hostLabel.frame) + 5, w - 32, 18)];
+    _subtitleLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0f weight:UIFontWeightRegular];
+    _subtitleLabel.textAlignment = NSTextAlignmentCenter;
+    _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [_cardView addSubview:_subtitleLabel];
+
+    CGFloat ctaHeight = isPad ? 42.0f : 36.0f;
+    CGFloat ctaMargin = isPad ? 22.0f : 18.0f;
+    _ctaPill = [[UIView alloc] initWithFrame:CGRectMake(ctaMargin, h - ctaHeight - (isPad ? 22.0f : 16.0f), w - ctaMargin * 2, ctaHeight)];
+    _ctaPill.layer.cornerRadius = ctaHeight / 2.0f;
+    _ctaPill.layer.cornerCurve = kCACornerCurveContinuous;
+    [_cardView addSubview:_ctaPill];
+
+    _ctaLabel = [[UILabel alloc] initWithFrame:_ctaPill.bounds];
+    _ctaLabel.font = [UIFont systemFontOfSize:(isPad ? 15.0f : 14.0f) weight:UIFontWeightSemibold];
+    _ctaLabel.textAlignment = NSTextAlignmentCenter;
+    [_ctaPill addSubview:_ctaLabel];
+
+    UIContextMenuInteraction* rightClickInteraction = [[UIContextMenuInteraction alloc] initWithDelegate:self];
+    [self addInteraction:rightClickInteraction];
+    [self addTarget:self action:@selector(webHostClicked) forControlEvents:UIControlEventPrimaryActionTriggered];
+
+    [self applyThemeStyling];
+    return self;
+}
+
+- (void)updateContentsForWebHost:(NSDictionary *)webHost {
+    BOOL light = [self isLightAppearance];
+    UIColor *fnBlue = light
+        ? [UIColor colorWithRed:0.09 green:0.46 blue:0.96 alpha:1.0]
+        : [UIColor colorWithRed:0.16 green:0.54 blue:1.0 alpha:1.0];
+
+    _hostLabel.text = [webHost[@"name"] length] > 0 ? webHost[@"name"] : @"飞牛 NAS";
+    NSString *urlStr = webHost[@"url"] ?: @"";
+    NSURL *u = [NSURL URLWithString:urlStr];
+    NSString *hostPart = u.host ?: urlStr;
+    if (u.port != nil) {
+        hostPart = [NSString stringWithFormat:@"%@:%@", hostPart, u.port];
+    }
+    _subtitleLabel.text = [NSString stringWithFormat:@"Web 端 · %@", hostPart];
+
+    _statusDot.hidden = NO;
+    _statusLabel.hidden = NO;
+    _statusDot.backgroundColor = fnBlue;
+    _statusLabel.text = @"fnOS";
+    _statusLabel.textColor = fnBlue;
+
+    CGFloat w = self.bounds.size.width;
+    [_statusLabel sizeToFit];
+    CGFloat labelW = _statusLabel.frame.size.width;
+    _statusLabel.frame = CGRectMake(w - 20 - labelW, 17, labelW, 16);
+    _statusDot.frame = CGRectMake(CGRectGetMinX(_statusLabel.frame) - 13, 21, 8, 8);
+
+    _ctaPill.backgroundColor = fnBlue;
+    _ctaLabel.text = @"打开飞牛 Web";
+    _ctaLabel.textColor = [UIColor whiteColor];
+    _deviceIconView.alpha = 1.0f;
+}
+
+- (void)webHostClicked {
+    if ([_callback respondsToSelector:@selector(webHostClicked:view:)]) {
+        [_callback webHostClicked:_webHost view:self];
+    }
+}
+#endif
+
 - (void)didMoveToSuperview {
     if (self.superview != nil && _host != nil) {
         [self applyThemeStyling];
@@ -383,7 +497,13 @@ static const float REFRESH_CYCLE = 2.0f;
 - (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction
                         configurationForMenuAtLocation:(CGPoint)location {
     [self cancelTrackingWithEvent:nil];
-    [_callback hostLongClicked:_host view:self];
+    if (_webHost != nil) {
+        if ([_callback respondsToSelector:@selector(webHostLongClicked:view:)]) {
+            [_callback webHostLongClicked:_webHost view:self];
+        }
+    } else if (_host != nil) {
+        [_callback hostLongClicked:_host view:self];
+    }
     return nil;
 }
 #endif

@@ -14,6 +14,11 @@
 - (void) hostClicked:(TemporaryHost*)host view:(UIView*)view;
 - (void) hostLongClicked:(TemporaryHost*)host view:(UIView*)view;
 - (void) addHostClicked;
+#if !TARGET_OS_TV
+@optional
+- (void) webHostClicked:(NSDictionary*)webHost view:(UIView*)view;
+- (void) webHostLongClicked:(NSDictionary*)webHost view:(UIView*)view;
+#endif
 
 @end
 
@@ -25,5 +30,8 @@
 
 - (id) initWithComputer:(TemporaryHost*)host andCallback:(id<HostCallback>)callback;
 - (id) initForAddWithCallback:(id<HostCallback>)callback;
+#if !TARGET_OS_TV
+- (id) initWithWebHost:(NSDictionary*)webHost andCallback:(id<HostCallback>)callback;
+#endif
 
 @end

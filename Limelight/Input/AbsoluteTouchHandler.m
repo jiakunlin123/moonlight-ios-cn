@@ -38,6 +38,7 @@
     BOOL isDragging;
     BOOL rightButtonHeld;
     BOOL twoFingerRightClickFired;
+    BOOL gestureStartedOutsideVideo;
     NSUInteger peakTouchCount;
     BOOL twoFingerMoved;
     CGPoint twoFingerTargetLocation;
@@ -57,6 +58,18 @@
 - (float)scrollSensitivity {
     float val = [[NSUserDefaults standardUserDefaults] floatForKey:@"MLScrollSensitivity"];
     return (val >= 0.5f && val <= 3.0f) ? val : 1.0f;
+}
+
+- (BOOL)isPointInsideVideoRect:(CGPoint)point {
+    CGSize videoSize = [view getVideoAreaSize];
+    if (videoSize.width <= 0 || videoSize.height <= 0) {
+        return YES;
+    }
+    CGRect videoRect = CGRectMake((view.bounds.size.width - videoSize.width) / 2.0f,
+                                  (view.bounds.size.height - videoSize.height) / 2.0f,
+                                  videoSize.width,
+                                  videoSize.height);
+    return CGRectContainsPoint(videoRect, point);
 }
 
 - (void)showRippleAtPoint:(CGPoint)point isRightClick:(BOOL)isRightClick {
@@ -164,6 +177,14 @@
         UITouch* touch = activeTouches.firstObject;
         CGPoint touchLocation = [touch locationInView:view];
 
+        // Ignore taps starting in the black letterbox/pillarbox area outside the video frame
+        if (![self isPointInsideVideoRect:touchLocation]) {
+            gestureStartedOutsideVideo = YES;
+            primaryTouch = nil;
+            return;
+        }
+        gestureStartedOutsideVideo = NO;
+
         // Keep double-tap deadzone so rapid double taps hit the exact same spot
         if (lastTouchUp != nil &&
             touch.timestamp - lastTouchUp.timestamp <= DOUBLE_TAP_DEAD_ZONE_DELAY &&
@@ -190,6 +211,12 @@
     }
     else if (activeCount == 2 && peakTouchCount == 2) {
         [self cancelLongPressTimer];
+        CGPoint pA = [activeTouches[0] locationInView:view];
+        CGPoint pB = [activeTouches[1] locationInView:view];
+        if (gestureStartedOutsideVideo || (![self isPointInsideVideoRect:pA] && ![self isPointInsideVideoRect:pB])) {
+            gestureStartedOutsideVideo = YES;
+            return;
+        }
 
         // If the user was already dragging or holding right click, cleanly release it
         if (isDragging) {
@@ -252,12 +279,23 @@
 }
 
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
+    if (gestureStartedOutsideVideo) {
+        return;
+    }
     NSArray<UITouch *> *activeTouches = [self activeTouchesFromEvent:event];
     NSUInteger activeCount = activeTouches.count;
 
     if (activeCount == 1 && peakTouchCount == 1) {
         UITouch* touch = activeTouches.firstObject;
         CGPoint touchLocation = [touch locationInView:view];
+
+        // Ignore taps starting in the black letterbox/pillarbox area outside the video frame
+        if (![self isPointInsideVideoRect:touchLocation]) {
+            gestureStartedOutsideVideo = YES;
+            primaryTouch = nil;
+            return;
+        }
+        gestureStartedOutsideVideo = NO;
 
         if (rightButtonHeld) {
             // Allow dragging through context menu after long-press right click
@@ -313,6 +351,17 @@
 
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
     BOOL allEnded = ([[event allTouches] count] == [touches count]);
+
+    if (gestureStartedOutsideVideo) {
+        if (allEnded) {
+            gestureStartedOutsideVideo = NO;
+            primaryTouch = nil;
+            peakTouchCount = 0;
+            twoFingerMoved = NO;
+            twoFingerRightClickFired = NO;
+        }
+        return;
+    }
 
     // Hold-and-tap support: if primary finger stays held on target and the 2nd finger taps & lifts,
     // fire right-click immediately at the primary finger's exact coordinates.
@@ -394,6 +443,7 @@
     }
     primaryTouch = nil;
     peakTouchCount = 0;
+    gestureStartedOutsideVideo = NO;
     twoFingerMoved = NO;
     twoFingerRightClickFired = NO;
     accumScrollY = 0;

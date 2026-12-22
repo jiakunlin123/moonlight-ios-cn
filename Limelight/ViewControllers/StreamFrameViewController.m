@@ -17,6 +17,9 @@
 #import "HttpManager.h"
 #import "HttpRequest.h"
 #import "HttpResponse.h"
+#import "ConnectionHelper.h"
+#import "ServerInfoResponse.h"
+#import "AppListResponse.h"
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -64,7 +67,9 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     BOOL _needsReconnectOnForeground;
     BOOL _isUserExiting;
     BOOL _isSwitchingDisplay;
-    BOOL _displaySwitchReloadRetry;
+    BOOL _displaySwitchWaitingHostReload;
+    BOOL _initialLaunchReloadConsumed;
+    NSInteger _displaySwitchGeneration;
     NSOperationQueue *_streamOpQueue;
     
 #if !TARGET_OS_TV
@@ -82,15 +87,19 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     UISegmentedControl *_drawerDisplaySeg;
     UISegmentedControl *_drawerTouchSeg;
     UISegmentedControl *_drawerKbModeSeg;
-    UISegmentedControl *_drawerNumpadSeg;
+    UISwitch *_drawerNumpadSwitch;
+    UISwitch *_drawerThreeFingerKbSwitch;
     UISegmentedControl *_drawerThemeSeg;
     UISegmentedControl *_drawerQualitySeg;
     UISegmentedControl *_drawerResSeg;
     UISegmentedControl *_drawerFpsSeg;
     UISlider *_drawerBitrateSlider;
+    UISlider *_drawerMouseSlider;
+    UISlider *_drawerScrollSlider;
+    UISlider *_drawerKbScaleSlider;
     UISegmentedControl *_drawerScalingSeg;
-    UISegmentedControl *_drawerHostMuteSeg;
-    UISegmentedControl *_drawerStatsSeg;
+    UISwitch *_drawerHostMuteSwitch;
+    UISwitch *_drawerStatsSwitch;
 #endif
 }
 
@@ -300,12 +309,80 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     [self refreshQuickDrawerTheme];
 }
 
-- (void)populateQuickDrawerControls {
-    CGFloat pad = 18.0f;
-    CGFloat w = 316.0f - pad * 2;
-    CGFloat y = 24.0f;
+- (UIView *)createDrawerCardAtX:(CGFloat)x y:(CGFloat)y width:(CGFloat)w {
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(x, y, w, 10)];
+    card.tag = 7001;
+    card.layer.cornerRadius = 13.0f;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.borderWidth = 0.5f;
+    [_quickDrawerScroll addSubview:card];
+    return card;
+}
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, w - 36, 26)];
+- (void)addDrawerSepToCard:(UIView *)card atY:(CGFloat)y {
+    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(12.0f, y, card.bounds.size.width - 12.0f, 0.5f)];
+    sep.tag = 7002;
+    [card addSubview:sep];
+}
+
+- (CGFloat)addDrawerSegRowToCard:(UIView *)card title:(NSString *)title seg:(UISegmentedControl *)seg atY:(CGFloat)y {
+    CGFloat innerW = card.bounds.size.width - 24.0f;
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(12.0f, y + 9.0f, innerW, 18.0f)];
+    lb.text = title;
+    lb.font = [UIFont systemFontOfSize:13.0f weight:UIFontWeightMedium];
+    [card addSubview:lb];
+    seg.frame = CGRectMake(12.0f, y + 31.0f, innerW, 28.0f);
+    [card addSubview:seg];
+    return y + 68.0f;
+}
+
+- (CGFloat)addDrawerSwitchRowToCard:(UIView *)card title:(NSString *)title isOn:(BOOL)isOn action:(SEL)action outSwitch:(UISwitch **)outSw atY:(CGFloat)y {
+    CGFloat rowH = 44.0f;
+    CGFloat cardW = card.bounds.size.width;
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(12.0f, y, cardW - 78.0f, rowH)];
+    lb.text = title;
+    lb.font = [UIFont systemFontOfSize:13.0f weight:UIFontWeightRegular];
+    [card addSubview:lb];
+
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.on = isOn;
+    [Utils styleIOSSwitch:sw];
+    sw.center = CGPointMake(cardW - 12.0f - sw.bounds.size.width / 2.0f, y + rowH / 2.0f);
+    if (action != NULL) {
+        [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    }
+    [card addSubview:sw];
+    if (outSw) *outSw = sw;
+    return y + rowH;
+}
+
+- (CGFloat)addDrawerSliderRowToCard:(UIView *)card title:(NSString *)title valueText:(NSString *)valText slider:(UISlider *)slider outValLabel:(UILabel **)outLb atY:(CGFloat)y {
+    CGFloat innerW = card.bounds.size.width - 24.0f;
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(12.0f, y + 9.0f, innerW - 72.0f, 18.0f)];
+    lb.text = title;
+    lb.font = [UIFont systemFontOfSize:13.0f weight:UIFontWeightMedium];
+    [card addSubview:lb];
+
+    UILabel *valLb = [[UILabel alloc] initWithFrame:CGRectMake(12.0f + innerW - 72.0f, y + 9.0f, 72.0f, 18.0f)];
+    valLb.text = valText;
+    valLb.font = [UIFont monospacedDigitSystemFontOfSize:13.0f weight:UIFontWeightSemibold];
+    valLb.textAlignment = NSTextAlignmentRight;
+    valLb.tag = 8888;
+    [card addSubview:valLb];
+    if (outLb) *outLb = valLb;
+
+    slider.frame = CGRectMake(12.0f, y + 29.0f, innerW, 26.0f);
+    [Utils styleIOSSlider:slider];
+    [card addSubview:slider];
+    return y + 61.0f;
+}
+
+- (void)populateQuickDrawerControls {
+    CGFloat pad = 16.0f;
+    CGFloat w = 316.0f - pad * 2;
+    CGFloat y = 22.0f;
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(pad + 2, y, w - 36, 26)];
     title.text = @"连接设置";
     title.font = [UIFont systemFontOfSize:20.0f weight:UIFontWeightBold];
     [_quickDrawerScroll addSubview:title];
@@ -321,172 +398,138 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     y += 38;
     CGFloat halfW = (w - 8.0f) / 2.0f;
     UIButton *kbToggleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    kbToggleBtn.frame = CGRectMake(pad, y, halfW, 34);
+    kbToggleBtn.frame = CGRectMake(pad, y, halfW, 35);
     [kbToggleBtn setTitle:@"呼出 / 收起键盘" forState:UIControlStateNormal];
     [kbToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     kbToggleBtn.titleLabel.font = [UIFont systemFontOfSize:13.0f weight:UIFontWeightSemibold];
     kbToggleBtn.backgroundColor = [Utils nnAccentBlueColor];
-    kbToggleBtn.layer.cornerRadius = 9.0f;
+    kbToggleBtn.layer.cornerRadius = 10.0f;
     kbToggleBtn.tag = 9001;
     [kbToggleBtn addTarget:self action:@selector(drawerToggleKeyboardTapped) forControlEvents:UIControlEventTouchUpInside];
     [_quickDrawerScroll addSubview:kbToggleBtn];
 
     UIButton *findCursorBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    findCursorBtn.frame = CGRectMake(pad + halfW + 8.0f, y, halfW, 34);
+    findCursorBtn.frame = CGRectMake(pad + halfW + 8.0f, y, halfW, 35);
     [findCursorBtn setTitle:@"找回鼠标" forState:UIControlStateNormal];
     [findCursorBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     findCursorBtn.titleLabel.font = [UIFont systemFontOfSize:13.0f weight:UIFontWeightSemibold];
     findCursorBtn.backgroundColor = [UIColor colorWithWhite:0.35 alpha:0.65];
-    findCursorBtn.layer.cornerRadius = 9.0f;
+    findCursorBtn.layer.cornerRadius = 10.0f;
     findCursorBtn.tag = 9003;
     [findCursorBtn addTarget:self action:@selector(drawerFindCursorTapped) forControlEvents:UIControlEventTouchUpInside];
     [_quickDrawerScroll addSubview:findCursorBtn];
 
-    // 1. Appearance Mode
+    // Card 1: 外观与显示器
     y += 46;
-    [self addDrawerLabel:@"外观模式" atY:y width:w];
-    y += 22;
+    UIView *card1 = [self createDrawerCardAtX:pad y:y width:w];
+    CGFloat cy = 0;
+
     _drawerThemeSeg = [[UISegmentedControl alloc] initWithItems:@[@"跟随系统", @"浅色", @"深色"]];
-    _drawerThemeSeg.frame = CGRectMake(pad, y, w, 28);
     _drawerThemeSeg.selectedSegmentIndex = [Utils appearanceMode];
     [_drawerThemeSeg addTarget:self action:@selector(drawerThemeChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:_drawerThemeSeg];
+    cy = [self addDrawerSegRowToCard:card1 title:@"外观模式" seg:_drawerThemeSeg atY:cy];
+    [self addDrawerSepToCard:card1 atY:cy];
 
-    // 2. Display Switcher (non-swapping output_name reload)
-    y += 40;
-    [self addDrawerLabel:@"切换显示器（不换电脑主副屏）" atY:y width:w];
-    y += 22;
     _drawerDisplaySeg = [[UISegmentedControl alloc] initWithItems:@[@"主屏 (1)", @"副屏 (2)"]];
-    _drawerDisplaySeg.frame = CGRectMake(pad, y, w, 28);
     _drawerDisplaySeg.selectedSegmentIndex = [Utils selectedDisplayIndex];
     [_drawerDisplaySeg addTarget:self action:@selector(drawerDisplayChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:_drawerDisplaySeg];
+    cy = [self addDrawerSegRowToCard:card1 title:@"切换显示器（不换主副屏）" seg:_drawerDisplaySeg atY:cy];
 
-    // 3. Touch Mode
-    y += 40;
-    [self addDrawerLabel:@"触控模式" atY:y width:w];
-    y += 22;
+    card1.frame = CGRectMake(pad, y, w, cy);
+    y += cy + 12;
+
+    // Card 2: 触控与键盘
+    UIView *card2 = [self createDrawerCardAtX:pad y:y width:w];
+    cy = 0;
+
     _drawerTouchSeg = [[UISegmentedControl alloc] initWithItems:@[@"触控板", @"触摸屏"]];
-    _drawerTouchSeg.frame = CGRectMake(pad, y, w, 28);
     _drawerTouchSeg.selectedSegmentIndex = _settings.absoluteTouchMode ? 1 : 0;
     [_drawerTouchSeg addTarget:self action:@selector(drawerTouchModeChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:_drawerTouchSeg];
+    cy = [self addDrawerSegRowToCard:card2 title:@"触控模式" seg:_drawerTouchSeg atY:cy];
+    [self addDrawerSepToCard:card2 atY:cy];
 
-    // 4. Mouse & Scroll Sensitivity
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     float mouseSens = [defaults floatForKey:@"MLMouseSensitivity"];
     if (mouseSens < 0.5f || mouseSens > 3.0f) mouseSens = 1.0f;
     float scrollSens = [defaults floatForKey:@"MLScrollSensitivity"];
     if (scrollSens < 0.5f || scrollSens > 3.0f) scrollSens = 1.0f;
 
-    y += 40;
-    [self addDrawerLabel:@"鼠标灵敏度" atY:y width:w - 56];
-    _drawerMouseValLabel = [self addDrawerValueLabel:[NSString stringWithFormat:@"%.1fx", mouseSens] atY:y totalWidth:w];
-    y += 22;
-    UISlider *mouseSlider = [[UISlider alloc] initWithFrame:CGRectMake(pad, y, w, 28)];
-    mouseSlider.minimumValue = 0.5f;
-    mouseSlider.maximumValue = 3.0f;
-    mouseSlider.value = mouseSens;
-    [mouseSlider addTarget:self action:@selector(drawerMouseSensChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:mouseSlider];
+    _drawerMouseSlider = [[UISlider alloc] init];
+    _drawerMouseSlider.minimumValue = 0.5f;
+    _drawerMouseSlider.maximumValue = 3.0f;
+    _drawerMouseSlider.value = mouseSens;
+    [_drawerMouseSlider addTarget:self action:@selector(drawerMouseSensChanged:) forControlEvents:UIControlEventValueChanged];
+    cy = [self addDrawerSliderRowToCard:card2 title:@"鼠标灵敏度" valueText:[NSString stringWithFormat:@"%.1fx", mouseSens] slider:_drawerMouseSlider outValLabel:&_drawerMouseValLabel atY:cy];
+    [self addDrawerSepToCard:card2 atY:cy];
 
-    y += 38;
-    [self addDrawerLabel:@"滚动灵敏度" atY:y width:w - 56];
-    _drawerScrollValLabel = [self addDrawerValueLabel:[NSString stringWithFormat:@"%.1fx", scrollSens] atY:y totalWidth:w];
-    y += 22;
-    UISlider *scrollSlider = [[UISlider alloc] initWithFrame:CGRectMake(pad, y, w, 28)];
-    scrollSlider.minimumValue = 0.5f;
-    scrollSlider.maximumValue = 3.0f;
-    scrollSlider.value = scrollSens;
-    [scrollSlider addTarget:self action:@selector(drawerScrollSensChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:scrollSlider];
+    _drawerScrollSlider = [[UISlider alloc] init];
+    _drawerScrollSlider.minimumValue = 0.5f;
+    _drawerScrollSlider.maximumValue = 3.0f;
+    _drawerScrollSlider.value = scrollSens;
+    [_drawerScrollSlider addTarget:self action:@selector(drawerScrollSensChanged:) forControlEvents:UIControlEventValueChanged];
+    cy = [self addDrawerSliderRowToCard:card2 title:@"滚动灵敏度" valueText:[NSString stringWithFormat:@"%.1fx", scrollSens] slider:_drawerScrollSlider outValLabel:&_drawerScrollValLabel atY:cy];
+    [self addDrawerSepToCard:card2 atY:cy];
 
-    // 5. Keyboard Mode + Numpad Toggle + Floating Scale
-    y += 40;
-    [self addDrawerLabel:@"键盘方案" atY:y width:w];
-    y += 22;
     _drawerKbModeSeg = [[UISegmentedControl alloc] initWithItems:@[@"系统键盘", @"悬浮全键盘"]];
-    _drawerKbModeSeg.frame = CGRectMake(pad, y, w, 28);
     _drawerKbModeSeg.selectedSegmentIndex = [Utils keyboardMode];
     [_drawerKbModeSeg addTarget:self action:@selector(drawerKbModeChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:_drawerKbModeSeg];
+    cy = [self addDrawerSegRowToCard:card2 title:@"键盘方案" seg:_drawerKbModeSeg atY:cy];
+    [self addDrawerSepToCard:card2 atY:cy];
 
-    y += 40;
-    [self addDrawerLabel:@"显示小数字键盘" atY:y width:w];
-    y += 22;
-    _drawerNumpadSeg = [[UISegmentedControl alloc] initWithItems:@[@"收起", @"显示"]];
-    _drawerNumpadSeg.frame = CGRectMake(pad, y, w, 28);
-    _drawerNumpadSeg.selectedSegmentIndex = [Utils floatingKeyboardShowNumpad] ? 1 : 0;
-    [_drawerNumpadSeg addTarget:self action:@selector(drawerNumpadChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:_drawerNumpadSeg];
+    cy = [self addDrawerSwitchRowToCard:card2 title:@"显示小数字键盘" isOn:[Utils floatingKeyboardShowNumpad] action:@selector(drawerNumpadSwitchChanged:) outSwitch:&_drawerNumpadSwitch atY:cy];
+    [self addDrawerSepToCard:card2 atY:cy];
 
-    y += 40;
+    cy = [self addDrawerSwitchRowToCard:card2 title:@"三指轻点呼出键盘" isOn:[Utils threeFingerKeyboardToggleEnabled] action:@selector(drawerThreeFingerKbSwitchChanged:) outSwitch:&_drawerThreeFingerKbSwitch atY:cy];
+    [self addDrawerSepToCard:card2 atY:cy];
+
     float kbScale = [Utils floatingKeyboardScale];
-    [self addDrawerLabel:@"悬浮键盘大小" atY:y width:w - 56];
-    _drawerKbScaleValLabel = [self addDrawerValueLabel:[NSString stringWithFormat:@"%d%%", (int)roundf(kbScale * 100.0f)] atY:y totalWidth:w];
-    y += 22;
-    UISlider *kbScaleSlider = [[UISlider alloc] initWithFrame:CGRectMake(pad, y, w, 28)];
-    kbScaleSlider.minimumValue = 0.7f;
-    kbScaleSlider.maximumValue = 1.3f;
-    kbScaleSlider.value = kbScale;
-    [kbScaleSlider addTarget:self action:@selector(drawerKbScaleChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:kbScaleSlider];
+    _drawerKbScaleSlider = [[UISlider alloc] init];
+    _drawerKbScaleSlider.minimumValue = 0.7f;
+    _drawerKbScaleSlider.maximumValue = 1.3f;
+    _drawerKbScaleSlider.value = kbScale;
+    [_drawerKbScaleSlider addTarget:self action:@selector(drawerKbScaleChanged:) forControlEvents:UIControlEventValueChanged];
+    cy = [self addDrawerSliderRowToCard:card2 title:@"悬浮键盘大小" valueText:[NSString stringWithFormat:@"%d%%", (int)roundf(kbScale * 100.0f)] slider:_drawerKbScaleSlider outValLabel:&_drawerKbScaleValLabel atY:cy];
 
-    // 6. Unified Quality & Audio section (applied with 1s seamless reconnect)
-    y += 42;
-    [self addDrawerLabel:@"画质快捷预设" atY:y width:w];
-    y += 22;
+    card2.frame = CGRectMake(pad, y, w, cy);
+    y += cy + 12;
+
+    // Card 3: 画质与声音
+    UIView *card3 = [self createDrawerCardAtX:pad y:y width:w];
+    cy = 0;
+
     _drawerQualitySeg = [[UISegmentedControl alloc] initWithItems:@[@"流畅 720p", @"高清 1080p", @"原画 全屏"]];
-    _drawerQualitySeg.frame = CGRectMake(pad, y, w, 28);
     _drawerQualitySeg.selectedSegmentIndex = UISegmentedControlNoSegment;
     [_drawerQualitySeg addTarget:self action:@selector(drawerQualityPresetChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:_drawerQualitySeg];
+    cy = [self addDrawerSegRowToCard:card3 title:@"画质快捷预设" seg:_drawerQualitySeg atY:cy];
+    [self addDrawerSepToCard:card3 atY:cy];
 
-    y += 40;
-    [self addDrawerLabel:@"分辨率" atY:y width:w];
-    y += 22;
     _drawerResSeg = [[UISegmentedControl alloc] initWithItems:@[@"720p", @"1080p", @"4K", @"全屏"]];
-    _drawerResSeg.frame = CGRectMake(pad, y, w, 28);
-    [_quickDrawerScroll addSubview:_drawerResSeg];
+    cy = [self addDrawerSegRowToCard:card3 title:@"分辨率" seg:_drawerResSeg atY:cy];
+    [self addDrawerSepToCard:card3 atY:cy];
 
-    y += 40;
-    [self addDrawerLabel:@"帧率" atY:y width:w];
-    y += 22;
     _drawerFpsSeg = [[UISegmentedControl alloc] initWithItems:@[@"30 FPS", @"60 FPS", @"120 FPS"]];
-    _drawerFpsSeg.frame = CGRectMake(pad, y, w, 28);
-    [_quickDrawerScroll addSubview:_drawerFpsSeg];
+    cy = [self addDrawerSegRowToCard:card3 title:@"帧率" seg:_drawerFpsSeg atY:cy];
+    [self addDrawerSepToCard:card3 atY:cy];
 
-    y += 40;
     float mbps = MAX(2.0f, MIN(100.0f, self.streamConfig.bitRate / 1000.0f));
-    [self addDrawerLabel:@"码率" atY:y width:w - 72];
-    _drawerBitrateValLabel = [self addDrawerValueLabel:[NSString stringWithFormat:@"%.0f Mbps", mbps] atY:y totalWidth:w];
-    y += 22;
-    _drawerBitrateSlider = [[UISlider alloc] initWithFrame:CGRectMake(pad, y, w, 28)];
+    _drawerBitrateSlider = [[UISlider alloc] init];
     _drawerBitrateSlider.minimumValue = 2.0f;
     _drawerBitrateSlider.maximumValue = 100.0f;
     _drawerBitrateSlider.value = mbps;
     [_drawerBitrateSlider addTarget:self action:@selector(drawerBitrateChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:_drawerBitrateSlider];
+    cy = [self addDrawerSliderRowToCard:card3 title:@"视频码率" valueText:[NSString stringWithFormat:@"%.0f Mbps", mbps] slider:_drawerBitrateSlider outValLabel:&_drawerBitrateValLabel atY:cy];
+    [self addDrawerSepToCard:card3 atY:cy];
 
-    y += 40;
-    [self addDrawerLabel:@"视频缩放" atY:y width:w];
-    y += 22;
     _drawerScalingSeg = [[UISegmentedControl alloc] initWithItems:@[@"适应", @"填充", @"拉伸"]];
-    _drawerScalingSeg.frame = CGRectMake(pad, y, w, 28);
     _drawerScalingSeg.selectedSegmentIndex = _settings.videoScalingMode;
-    [_quickDrawerScroll addSubview:_drawerScalingSeg];
+    cy = [self addDrawerSegRowToCard:card3 title:@"视频缩放" seg:_drawerScalingSeg atY:cy];
+    [self addDrawerSepToCard:card3 atY:cy];
 
-    y += 40;
-    [self addDrawerLabel:@"被控端静音" atY:y width:w];
-    y += 22;
-    _drawerHostMuteSeg = [[UISegmentedControl alloc] initWithItems:@[@"关闭", @"开启"]];
-    _drawerHostMuteSeg.frame = CGRectMake(pad, y, w, 28);
-    _drawerHostMuteSeg.selectedSegmentIndex = self.streamConfig.playAudioOnPC ? 0 : 1;
-    [_quickDrawerScroll addSubview:_drawerHostMuteSeg];
+    cy = [self addDrawerSwitchRowToCard:card3 title:@"被控端静音（电脑不发声）" isOn:(!self.streamConfig.playAudioOnPC) action:NULL outSwitch:&_drawerHostMuteSwitch atY:cy];
+    [self addDrawerSepToCard:card3 atY:cy];
 
-    y += 40;
     UIButton *applyStreamBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    applyStreamBtn.frame = CGRectMake(pad, y, w, 36);
+    applyStreamBtn.frame = CGRectMake(12.0f, cy + 10.0f, w - 24.0f, 36.0f);
     [applyStreamBtn setTitle:@"应用画质 / 静音并重连" forState:UIControlStateNormal];
     [applyStreamBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     applyStreamBtn.titleLabel.font = [UIFont systemFontOfSize:13.5f weight:UIFontWeightSemibold];
@@ -494,20 +537,19 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     applyStreamBtn.layer.cornerRadius = 10.0f;
     applyStreamBtn.tag = 9001;
     [applyStreamBtn addTarget:self action:@selector(drawerApplyStreamParamsTapped) forControlEvents:UIControlEventTouchUpInside];
-    [_quickDrawerScroll addSubview:applyStreamBtn];
+    [card3 addSubview:applyStreamBtn];
+    cy += 56.0f;
 
-    // 7. Stats Overlay
-    y += 48;
-    [self addDrawerLabel:@"性能统计悬浮窗" atY:y width:w];
-    y += 22;
-    _drawerStatsSeg = [[UISegmentedControl alloc] initWithItems:@[@"关闭", @"开启"]];
-    _drawerStatsSeg.frame = CGRectMake(pad, y, w, 28);
-    _drawerStatsSeg.selectedSegmentIndex = (_statsUpdateTimer != nil || _settings.statsOverlay) ? 1 : 0;
-    [_drawerStatsSeg addTarget:self action:@selector(drawerStatsChanged:) forControlEvents:UIControlEventValueChanged];
-    [_quickDrawerScroll addSubview:_drawerStatsSeg];
+    card3.frame = CGRectMake(pad, y, w, cy);
+    y += cy + 12;
 
-    // 8. Disconnect button
-    y += 46;
+    // Card 4: 统计悬浮窗
+    UIView *card4 = [self createDrawerCardAtX:pad y:y width:w];
+    cy = [self addDrawerSwitchRowToCard:card4 title:@"性能统计悬浮窗" isOn:(_statsUpdateTimer != nil || _settings.statsOverlay) action:@selector(drawerStatsSwitchChanged:) outSwitch:&_drawerStatsSwitch atY:0];
+    card4.frame = CGRectMake(pad, y, w, cy);
+    y += cy + 16;
+
+    // Disconnect button
     UIButton *exitBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     exitBtn.frame = CGRectMake(pad, y, w, 38);
     [exitBtn setTitle:@"断开并返回主机列表" forState:UIControlStateNormal];
@@ -522,22 +564,30 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     _quickDrawerScroll.contentSize = CGSizeMake(316.0f, y + 66.0f);
 }
 
-- (UILabel *)addDrawerLabel:(NSString *)text atY:(CGFloat)y width:(CGFloat)w {
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(18.0f, y, w, 20)];
-    lb.text = text;
-    lb.font = [UIFont systemFontOfSize:13.5f weight:UIFontWeightMedium];
-    [_quickDrawerScroll addSubview:lb];
-    return lb;
-}
-
-- (UILabel *)addDrawerValueLabel:(NSString *)text atY:(CGFloat)y totalWidth:(CGFloat)w {
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(18.0f + w - 56, y, 56, 20)];
-    lb.text = text;
-    lb.font = [UIFont monospacedDigitSystemFontOfSize:13.5f weight:UIFontWeightSemibold];
-    lb.textAlignment = NSTextAlignmentRight;
-    lb.tag = 8888;
-    [_quickDrawerScroll addSubview:lb];
-    return lb;
+- (void)styleDrawerViewsRecursively:(UIView *)container blue:(UIColor *)blue primary:(UIColor *)primary segBg:(UIColor *)segBg light:(BOOL)light {
+    for (UIView *sub in container.subviews) {
+        if (sub.tag == 7001) {
+            sub.backgroundColor = [Utils nnGroupedCardBackgroundColor];
+            sub.layer.borderColor = [Utils nnCardBorderColor].CGColor;
+            [self styleDrawerViewsRecursively:sub blue:blue primary:primary segBg:segBg light:light];
+        } else if (sub.tag == 7002) {
+            sub.backgroundColor = [Utils nnSeparatorColor];
+        } else if ([sub isKindOfClass:[UILabel class]]) {
+            ((UILabel *)sub).textColor = (sub.tag == 8888) ? blue : primary;
+        } else if ([sub isKindOfClass:[UISegmentedControl class]]) {
+            UISegmentedControl *seg = (UISegmentedControl *)sub;
+            seg.selectedSegmentTintColor = light ? [UIColor whiteColor] : [UIColor colorWithWhite:0.34 alpha:0.95];
+            seg.backgroundColor = segBg;
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: primary, NSFontAttributeName: [UIFont systemFontOfSize:12.0f weight:UIFontWeightMedium]} forState:UIControlStateNormal];
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: primary, NSFontAttributeName: [UIFont systemFontOfSize:12.0f weight:UIFontWeightSemibold]} forState:UIControlStateSelected];
+        } else if ([sub isKindOfClass:[UISlider class]]) {
+            [Utils styleIOSSlider:(UISlider *)sub];
+        } else if ([sub isKindOfClass:[UISwitch class]]) {
+            [Utils styleIOSSwitch:(UISwitch *)sub];
+        } else if ([sub isKindOfClass:[UIButton class]] && sub.tag == 9001) {
+            sub.backgroundColor = blue;
+        }
+    }
 }
 
 - (void)refreshQuickDrawerTheme {
@@ -547,25 +597,8 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     UIColor *blue = [Utils nnAccentBlueColor];
     UIColor *primary = [Utils nnPrimaryTextColor];
     UIColor *segBg = [Utils nnSegmentBackgroundColor];
-    UIColor *trackMuted = light ? [UIColor colorWithWhite:0.0 alpha:0.12] : [UIColor colorWithWhite:1.0 alpha:0.16];
 
-    for (UIView *sub in _quickDrawerScroll.subviews) {
-        if ([sub isKindOfClass:[UILabel class]]) {
-            ((UILabel *)sub).textColor = (sub.tag == 8888) ? blue : primary;
-        } else if ([sub isKindOfClass:[UISegmentedControl class]]) {
-            UISegmentedControl *seg = (UISegmentedControl *)sub;
-            seg.selectedSegmentTintColor = blue;
-            seg.backgroundColor = segBg;
-            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: primary} forState:UIControlStateNormal];
-            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor]} forState:UIControlStateSelected];
-        } else if ([sub isKindOfClass:[UISlider class]]) {
-            UISlider *sl = (UISlider *)sub;
-            sl.minimumTrackTintColor = blue;
-            sl.maximumTrackTintColor = trackMuted;
-        } else if ([sub isKindOfClass:[UIButton class]] && sub.tag == 9001) {
-            sub.backgroundColor = blue;
-        }
-    }
+    [self styleDrawerViewsRecursively:_quickDrawerScroll blue:blue primary:primary segBg:segBg light:light];
 }
 
 - (void)handleFabDrag:(UIPanGestureRecognizer *)pan {
@@ -593,11 +626,24 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     _drawerDisplaySeg.selectedSegmentIndex = [Utils selectedDisplayIndex];
     _drawerTouchSeg.selectedSegmentIndex = _settings.absoluteTouchMode ? 1 : 0;
     _drawerKbModeSeg.selectedSegmentIndex = [Utils keyboardMode];
-    _drawerNumpadSeg.selectedSegmentIndex = [Utils floatingKeyboardShowNumpad] ? 1 : 0;
+    _drawerNumpadSwitch.on = [Utils floatingKeyboardShowNumpad];
+    _drawerThreeFingerKbSwitch.on = [Utils threeFingerKeyboardToggleEnabled];
     _drawerThemeSeg.selectedSegmentIndex = [Utils appearanceMode];
-    _drawerStatsSeg.selectedSegmentIndex = (_statsUpdateTimer != nil) ? 1 : 0;
-    _drawerHostMuteSeg.selectedSegmentIndex = self.streamConfig.playAudioOnPC ? 0 : 1;
+    _drawerStatsSwitch.on = (_statsUpdateTimer != nil);
+    _drawerHostMuteSwitch.on = !self.streamConfig.playAudioOnPC;
     _drawerScalingSeg.selectedSegmentIndex = _settings.videoScalingMode;
+    float kbScale = [Utils floatingKeyboardScale];
+    _drawerKbScaleSlider.value = kbScale;
+    _drawerKbScaleValLabel.text = [NSString stringWithFormat:@"%d%%", (int)roundf(kbScale * 100.0f)];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    float mouseSens = [defaults floatForKey:@"MLMouseSensitivity"];
+    if (mouseSens < 0.5f || mouseSens > 3.0f) mouseSens = 1.0f;
+    float scrollSens = [defaults floatForKey:@"MLScrollSensitivity"];
+    if (scrollSens < 0.5f || scrollSens > 3.0f) scrollSens = 1.0f;
+    _drawerMouseSlider.value = mouseSens;
+    _drawerMouseValLabel.text = [NSString stringWithFormat:@"%.1fx", mouseSens];
+    _drawerScrollSlider.value = scrollSens;
+    _drawerScrollValLabel.text = [NSString stringWithFormat:@"%.1fx", scrollSens];
     if (_settings.resolutionMode == RESOLUTION_MODE_FULL || _settings.resolutionMode == RESOLUTION_MODE_SAFE_AREA) {
         _drawerResSeg.selectedSegmentIndex = 3;
     } else if (self.streamConfig.height <= 720) {
@@ -651,26 +697,14 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     if (self.activeHost == nil) {
         return;
     }
-    NSString *targetName = (idx == 1) ? @"Desktop 2" : @"Desktop";
-    TemporaryApp *targetApp = nil;
-    for (TemporaryApp *app in self.activeHost.appList) {
-        if ([app.name caseInsensitiveCompare:targetName] == NSOrderedSame) {
-            targetApp = app;
-            break;
-        }
-    }
-    if (targetApp == nil) {
-        return;
-    }
 
+    _displaySwitchGeneration++;
+    NSInteger gen = _displaySwitchGeneration;
     _isSwitchingDisplay = YES;
-    _displaySwitchReloadRetry = YES;
+    _displaySwitchWaitingHostReload = NO;
     [_statsUpdateTimer invalidate];
     _statsUpdateTimer = nil;
     [_streamMan stopStream];
-
-    self.streamConfig.appID = targetApp.id;
-    self.streamConfig.appName = targetApp.name;
 
     [_stageLabel setText:[NSString stringWithFormat:@"正在切换至%@...", (idx == 1 ? @"副屏 (2)" : @"主屏 (1)")]];
     [_stageLabel sizeToFit];
@@ -679,38 +713,133 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     [_spinner startAnimating];
 
     TemporaryHost *host = self.activeHost;
+    NSString *targetName = (idx == 1) ? @"Desktop 2" : @"Desktop";
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
-        // Quit current Sunshine app session so Sunshine executes set_sunshine_display.sh cleanly
         HttpManager *hMan = [[HttpManager alloc] initWithHost:host];
         HttpResponse *quitResp = [[HttpResponse alloc] init];
         [hMan executeRequestSynchronously:[HttpRequest requestForResponse:quitResp withUrlRequest:[hMan newQuitAppRequest]]];
-        usleep(350 * 1000);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!self->_isUserExiting) {
-                [self startStreamSessionWithReconnecting:YES];
+
+        // Resolve targetApp from cached appList or refresh live from Sunshine
+        TemporaryApp *targetApp = nil;
+        for (TemporaryApp *app in host.appList) {
+            if ([app.name caseInsensitiveCompare:targetName] == NSOrderedSame) {
+                targetApp = app;
+                break;
             }
+        }
+        if (targetApp == nil) {
+            AppListResponse *appResp = [ConnectionHelper getAppListForHost:host];
+            if ([appResp isStatusOk]) {
+                for (TemporaryApp *app in [appResp getAppList]) {
+                    if ([app.name caseInsensitiveCompare:targetName] == NSOrderedSame) {
+                        targetApp = app;
+                        break;
+                    }
+                }
+            }
+        }
+        usleep(280 * 1000);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_isUserExiting || gen != self->_displaySwitchGeneration) {
+                return;
+            }
+            if (targetApp == nil) {
+                self->_isSwitchingDisplay = NO;
+                [self->_spinner stopAnimating];
+                self->_stageLabel.hidden = YES;
+                UIAlertController *err = [UIAlertController alertControllerWithTitle:@"未找到目标屏幕配置"
+                                                                             message:[NSString stringWithFormat:@"主机端未发现 %@，请确认 Sunshine 应用列表。", targetName]
+                                                                      preferredStyle:UIAlertControllerStyleAlert];
+                [err addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+                [self presentViewController:err animated:YES completion:nil];
+                return;
+            }
+            self.streamConfig.appID = targetApp.id;
+            self.streamConfig.appName = targetApp.name;
+            self->_displaySwitchWaitingHostReload = YES;
+            [self startStreamSessionWithReconnecting:YES];
         });
     });
 }
 
-- (void)handleDisplaySwitchReloadRetryIfNeeded {
-    if (_displaySwitchReloadRetry && !_isUserExiting) {
-        _displaySwitchReloadRetry = NO;
-        [_streamMan stopStream];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self->_stageLabel setText:@"正在重载主机显示器..."];
-            [self->_stageLabel sizeToFit];
-            self->_stageLabel.center = CGPointMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2);
-            self->_stageLabel.hidden = NO;
-            [self->_spinner startAnimating];
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            self->_isSwitchingDisplay = NO;
-            if (!self->_isUserExiting) {
-                [self startStreamSessionWithReconnecting:YES];
-            }
-        });
+- (void)beginPollingHostAndReconnectForDisplaySwitch {
+    if (_isUserExiting) {
+        return;
     }
+    _displaySwitchWaitingHostReload = NO;
+    _initialLaunchReloadConsumed = YES;
+    _isSwitchingDisplay = YES;
+    NSInteger gen = _displaySwitchGeneration;
+    [_streamMan stopStream];
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self->_stageLabel setText:@"正在重载主机显示器..."];
+        [self->_stageLabel sizeToFit];
+        self->_stageLabel.center = CGPointMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2);
+        self->_stageLabel.hidden = NO;
+        [self->_spinner startAnimating];
+    });
+
+    TemporaryHost *host = self.activeHost;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        // Wait for detached reloader to terminate old Sunshine & launch new Sunshine
+        usleep(1200 * 1000);
+        BOOL hostOnline = NO;
+        if (host != nil) {
+            HttpManager *hMan = [[HttpManager alloc] initWithHost:host];
+            for (int attempt = 0; attempt < 16; attempt++) {
+                if (self->_isUserExiting || gen != self->_displaySwitchGeneration) {
+                    return;
+                }
+                ServerInfoResponse *resp = [[ServerInfoResponse alloc] init];
+                [hMan executeRequestSynchronously:[HttpRequest requestForResponse:resp withUrlRequest:[hMan newHttpServerInfoRequest]]];
+                if ([resp isStatusOk]) {
+                    hostOnline = YES;
+                    break;
+                }
+                usleep(700 * 1000);
+            }
+        } else {
+            usleep(1600 * 1000);
+            hostOnline = YES;
+        }
+
+        if (self->_isUserExiting || gen != self->_displaySwitchGeneration) {
+            return;
+        }
+        if (hostOnline) {
+            // Brief grace period so Sunshine finishes initializing VideoToolbox & RTSP listeners
+            usleep(350 * 1000);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_isUserExiting || gen != self->_displaySwitchGeneration) {
+                    return;
+                }
+                [self->_stageLabel setText:@"正在连接新显示器..."];
+                [self->_stageLabel sizeToFit];
+                self->_stageLabel.center = CGPointMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2);
+                self->_isSwitchingDisplay = NO;
+                [self startStreamSessionWithReconnecting:YES];
+            });
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_isUserExiting || gen != self->_displaySwitchGeneration) {
+                    return;
+                }
+                self->_isSwitchingDisplay = NO;
+                [self->_spinner stopAnimating];
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"切换显示器超时"
+                                                                               message:@"主机端 Sunshine 重载时间较长，是否继续重试连接？"
+                                                                        preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"重试连接" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+                    [self startStreamSessionWithReconnecting:YES];
+                }]];
+                [alert addAction:[UIAlertAction actionWithTitle:@"返回主机列表" style:UIAlertActionStyleCancel handler:^(UIAlertAction * _Nonnull action) {
+                    [self returnToMainFrame];
+                }]];
+                [self presentViewController:alert animated:YES completion:nil];
+            });
+        }
+    });
 }
 
 - (void)drawerFindCursorTapped {
@@ -718,8 +847,12 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     [_streamView nudgeCursorAwake:YES];
 }
 
-- (void)drawerNumpadChanged:(UISegmentedControl *)sender {
-    [_streamView setFloatingKeyboardShowNumpad:(sender.selectedSegmentIndex == 1)];
+- (void)drawerNumpadSwitchChanged:(UISwitch *)sender {
+    [_streamView setFloatingKeyboardShowNumpad:sender.isOn];
+}
+
+- (void)drawerThreeFingerKbSwitchChanged:(UISwitch *)sender {
+    [Utils setThreeFingerKeyboardToggleEnabled:sender.isOn];
 }
 
 - (void)drawerQualityPresetChanged:(UISegmentedControl *)sender {
@@ -768,7 +901,7 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     }
 
     NSInteger bitrateKbps = (NSInteger)roundf(_drawerBitrateSlider.value) * 1000;
-    BOOL playAudioOnPC = (_drawerHostMuteSeg.selectedSegmentIndex == 0); // 1 = 开启被控端静音 -> playAudioOnPC = NO
+    BOOL playAudioOnPC = !_drawerHostMuteSwitch.isOn; // ON = 被控端静音 -> playAudioOnPC = NO
     uint32_t scalingMode = (uint32_t)_drawerScalingSeg.selectedSegmentIndex;
 
     // Persist unified settings
@@ -807,7 +940,7 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     self.streamConfig.playAudioOnPC = playAudioOnPC;
 
     _isSwitchingDisplay = YES;
-    _displaySwitchReloadRetry = NO;
+    _displaySwitchWaitingHostReload = NO;
     [_statsUpdateTimer invalidate];
     _statsUpdateTimer = nil;
     [_streamMan stopStream];
@@ -877,8 +1010,8 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     [self refreshQuickDrawerTheme];
 }
 
-- (void)drawerStatsChanged:(UISegmentedControl *)sender {
-    BOOL enable = (sender.selectedSegmentIndex == 1);
+- (void)drawerStatsSwitchChanged:(UISwitch *)sender {
+    BOOL enable = sender.isOn;
     _settings.statsOverlay = enable;
     if (enable) {
         if (_statsUpdateTimer == nil) {
@@ -1186,7 +1319,8 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
 - (void) connectionStarted {
     Log(LOG_I, @"Connection started");
     _isSwitchingDisplay = NO;
-    _displaySwitchReloadRetry = NO;
+    _displaySwitchWaitingHostReload = NO;
+    _initialLaunchReloadConsumed = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         // Leave the spinner spinning until it's obscured by
         // the first frame of video.
@@ -1220,8 +1354,10 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     Log(LOG_I, @"Connection terminated: %d", errorCode);
 
     if (_isSwitchingDisplay) {
-        Log(LOG_I, @"Handling connectionTerminated during display switch");
-        [self handleDisplaySwitchReloadRetryIfNeeded];
+        if (_displaySwitchWaitingHostReload) {
+            Log(LOG_I, @"Display switch triggered Sunshine reload (connectionTerminated); polling host");
+            [self beginPollingHostAndReconnectForDisplaySwitch];
+        }
         return;
     }
 
@@ -1331,8 +1467,10 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     Log(LOG_I, @"Stage %s failed: %d", stageName, errorCode);
 
     if (_isSwitchingDisplay) {
-        Log(LOG_I, @"Handling connectionTerminated during display switch");
-        [self handleDisplaySwitchReloadRetryIfNeeded];
+        if (_displaySwitchWaitingHostReload) {
+            Log(LOG_I, @"Display switch triggered Sunshine reload (stageFailed); polling host");
+            [self beginPollingHostAndReconnectForDisplaySwitch];
+        }
         return;
     }
 
@@ -1375,7 +1513,16 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     Log(LOG_I, @"Launch failed: %@", message);
 
     if (_isSwitchingDisplay) {
-        [self handleDisplaySwitchReloadRetryIfNeeded];
+        if (_displaySwitchWaitingHostReload) {
+            [self beginPollingHostAndReconnectForDisplaySwitch];
+        }
+        return;
+    }
+    if (!_initialLaunchReloadConsumed && !_isUserExiting &&
+        ([self.streamConfig.appName caseInsensitiveCompare:@"Desktop"] == NSOrderedSame ||
+         [self.streamConfig.appName caseInsensitiveCompare:@"Desktop 2"] == NSOrderedSame)) {
+        // First launch when Sunshine switched output_name from previous display: auto-poll and reconnect once
+        [self beginPollingHostAndReconnectForDisplaySwitch];
         return;
     }
     
