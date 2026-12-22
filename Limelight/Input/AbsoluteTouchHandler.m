@@ -10,11 +10,14 @@
 
 #include <Limelight.h>
 
-// How long the fingers must be stationary to start a right click
-#define LONG_PRESS_ACTIVATION_DELAY 0.650f
+// Native macOS/iPadOS style long-press right click delay
+#define LONG_PRESS_ACTIVATION_DELAY 0.450f
 
-// How far the finger can move before it cancels a right click
-#define LONG_PRESS_ACTIVATION_DELTA 0.01f
+// Movement threshold (in points) before a single touch becomes a drag
+#define SINGLE_TOUCH_DRAG_THRESHOLD 8.0f
+
+// Movement threshold (in points) before a 2-finger gesture becomes a scroll
+#define TWO_FINGER_SCROLL_THRESHOLD 8.0f
 
 // How long the double tap deadzone stays in effect between touch up and touch down
 #define DOUBLE_TAP_DEAD_ZONE_DELAY 0.250f
@@ -22,23 +25,22 @@
 // How far the finger can move before it can override the double tap deadzone
 #define DOUBLE_TAP_DEAD_ZONE_DELTA 0.025f
 
-// Brief window to distinguish a 1-finger tap/drag from a 2-finger gesture without accidental left click
-#define LEFT_BUTTON_DELAY 0.045f
-
 @implementation AbsoluteTouchHandler {
     StreamView* view;
+    dispatch_queue_t inputQueue;
 
     NSTimer* longPressTimer;
-    NSTimer* leftButtonDelayTimer;
-    UITouch* lastTouchDown;
-    CGPoint lastTouchDownLocation;
+    UITouch* primaryTouch;
+    CGPoint primaryDownLocation;
     UITouch* lastTouchUp;
     CGPoint lastTouchUpLocation;
 
-    BOOL leftButtonPressed;
-    BOOL rightButtonPressed;
+    BOOL isDragging;
+    BOOL rightButtonHeld;
+    BOOL twoFingerRightClickFired;
     NSUInteger peakTouchCount;
     BOOL twoFingerMoved;
+    CGPoint twoFingerTargetLocation;
     CGPoint twoFingerStartAvg;
     CGPoint twoFingerLastAvg;
     CGFloat accumScrollY;
@@ -48,6 +50,7 @@
 - (id)initWithView:(StreamView*)view {
     self = [self init];
     self->view = view;
+    self->inputQueue = dispatch_queue_create("com.moonlight.absolute.touch", DISPATCH_QUEUE_SERIAL);
     return self;
 }
 
@@ -56,157 +59,232 @@
     return (val >= 0.5f && val <= 3.0f) ? val : 1.0f;
 }
 
-- (CGPoint)averagePointOfTouches:(NSSet *)allTouches {
-    CGFloat sumX = 0, sumY = 0;
-    NSUInteger count = 0;
-    for (UITouch *t in allTouches) {
+- (void)showRippleAtPoint:(CGPoint)point isRightClick:(BOOL)isRightClick {
+#if !TARGET_OS_TV
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->view == nil) {
+            return;
+        }
+        CGFloat initialSize = isRightClick ? 20.0f : 16.0f;
+        CGFloat finalScale = isRightClick ? 2.8f : 2.6f;
+
+        UIView *ripple = [[UIView alloc] initWithFrame:CGRectMake(0, 0, initialSize, initialSize)];
+        ripple.center = point;
+        ripple.userInteractionEnabled = NO;
+        ripple.layer.cornerRadius = initialSize / 2.0f;
+        ripple.layer.borderWidth = isRightClick ? 2.2f : 1.8f;
+
+        if (isRightClick) {
+            UIColor *blue = [UIColor colorWithRed:0.04 green:0.52 blue:1.0 alpha:1.0];
+            ripple.backgroundColor = [blue colorWithAlphaComponent:0.25];
+            ripple.layer.borderColor = [blue colorWithAlphaComponent:0.9].CGColor;
+        } else {
+            ripple.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
+            ripple.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.8].CGColor;
+        }
+
+        [self->view addSubview:ripple];
+
+        [UIView animateWithDuration:isRightClick ? 0.36 : 0.30
+                              delay:0
+                            options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            ripple.transform = CGAffineTransformMakeScale(finalScale, finalScale);
+            ripple.alpha = 0.0f;
+        } completion:^(BOOL finished) {
+            [ripple removeFromSuperview];
+        }];
+
+        if (isRightClick) {
+            UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+            [haptic impactOccurred];
+        }
+    });
+#endif
+}
+
+- (NSArray<UITouch *> *)activeTouchesFromEvent:(UIEvent *)event {
+    NSMutableArray<UITouch *> *active = [NSMutableArray array];
+    for (UITouch *t in [event allTouches]) {
         if (t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled) {
-            CGPoint p = [t locationInView:view];
-            sumX += p.x;
-            sumY += p.y;
-            count++;
+            [active addObject:t];
         }
     }
-    if (count == 0) {
+    return active;
+}
+
+- (CGPoint)averagePointOfTouches:(NSArray<UITouch *> *)touches {
+    if (touches.count == 0) {
         return CGPointZero;
     }
-    return CGPointMake(sumX / count, sumY / count);
+    CGFloat sumX = 0, sumY = 0;
+    for (UITouch *t in touches) {
+        CGPoint p = [t locationInView:view];
+        sumX += p.x;
+        sumY += p.y;
+    }
+    return CGPointMake(sumX / touches.count, sumY / touches.count);
 }
 
-- (void)cancelTimers {
+- (void)cancelLongPressTimer {
     [longPressTimer invalidate];
     longPressTimer = nil;
-    [leftButtonDelayTimer invalidate];
-    leftButtonDelayTimer = nil;
 }
 
-- (void)pressLeftButtonNow {
-    [leftButtonDelayTimer invalidate];
-    leftButtonDelayTimer = nil;
-    if (!leftButtonPressed && peakTouchCount == 1) {
-        leftButtonPressed = YES;
-        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
-    }
-}
-
-- (void)onLeftButtonDelayExpired:(NSTimer*)timer {
-    [self pressLeftButtonNow];
+- (void)sendRightClickAtPoint:(CGPoint)point {
+    [view updateCursorLocation:point isMouse:NO];
+    [self showRippleAtPoint:point isRightClick:YES];
+    dispatch_async(inputQueue, ^{
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
+        usleep(50 * 1000);
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+    });
 }
 
 - (void)onLongPressStart:(NSTimer*)timer {
-    if (peakTouchCount != 1) {
+    longPressTimer = nil;
+    if (peakTouchCount != 1 || isDragging) {
         return;
     }
-    [self cancelTimers];
-    if (leftButtonPressed) {
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-        leftButtonPressed = NO;
-    }
-    rightButtonPressed = YES;
+    // Pure native macOS/iPadOS long-press right click without firing a stray left click first
+    [view updateCursorLocation:primaryDownLocation isMouse:NO];
+    [self showRippleAtPoint:primaryDownLocation isRightClick:YES];
+    rightButtonHeld = YES;
     LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
 }
 
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
-    NSUInteger activeCount = 0;
-    for (UITouch *t in [event allTouches]) {
-        if (t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled) {
-            activeCount++;
-        }
-    }
+    NSArray<UITouch *> *activeTouches = [self activeTouchesFromEvent:event];
+    NSUInteger activeCount = activeTouches.count;
     if (activeCount > peakTouchCount) {
         peakTouchCount = activeCount;
     }
 
     if (activeCount == 1 && peakTouchCount == 1) {
-        UITouch* touch = [touches anyObject];
+        UITouch* touch = activeTouches.firstObject;
         CGPoint touchLocation = [touch locationInView:view];
 
-        // Don't reposition for finger down events within the deadzone. This makes double-clicking easier.
-        if (lastTouchUp == nil ||
-            touch.timestamp - lastTouchUp.timestamp > DOUBLE_TAP_DEAD_ZONE_DELAY ||
+        // Keep double-tap deadzone so rapid double taps hit the exact same spot
+        if (lastTouchUp != nil &&
+            touch.timestamp - lastTouchUp.timestamp <= DOUBLE_TAP_DEAD_ZONE_DELAY &&
             sqrt(pow((touchLocation.x / view.bounds.size.width) - (lastTouchUpLocation.x / view.bounds.size.width), 2) +
-                 pow((touchLocation.y / view.bounds.size.height) - (lastTouchUpLocation.y / view.bounds.size.height), 2)) > DOUBLE_TAP_DEAD_ZONE_DELTA) {
-            [view updateCursorLocation:touchLocation isMouse:NO];
+                 pow((touchLocation.y / view.bounds.size.height) - (lastTouchUpLocation.y / view.bounds.size.height), 2)) <= DOUBLE_TAP_DEAD_ZONE_DELTA) {
+            touchLocation = lastTouchUpLocation;
         }
 
-        // Delay left-button press briefly so a 2-finger tap/scroll doesn't fire a stray left click first
-        [self cancelTimers];
-        leftButtonDelayTimer = [NSTimer scheduledTimerWithTimeInterval:LEFT_BUTTON_DELAY
-                                                                target:self
-                                                              selector:@selector(onLeftButtonDelayExpired:)
-                                                              userInfo:nil
-                                                               repeats:NO];
+        primaryTouch = touch;
+        primaryDownLocation = touchLocation;
+        isDragging = NO;
+        rightButtonHeld = NO;
+        twoFingerRightClickFired = NO;
 
+        // Move cursor immediately, but wait to see if user taps, drags, long-presses, or adds a 2nd finger
+        [view updateCursorLocation:touchLocation isMouse:NO];
+
+        [self cancelLongPressTimer];
         longPressTimer = [NSTimer scheduledTimerWithTimeInterval:LONG_PRESS_ACTIVATION_DELAY
                                                           target:self
                                                         selector:@selector(onLongPressStart:)
                                                         userInfo:nil
                                                          repeats:NO];
-
-        lastTouchDown = touch;
-        lastTouchDownLocation = touchLocation;
     }
-    else if (activeCount == 2) {
-        // Cancel any pending single-finger actions when entering 2-finger gesture
-        [self cancelTimers];
-        if (leftButtonPressed) {
-            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-            leftButtonPressed = NO;
+    else if (activeCount == 2 && peakTouchCount == 2) {
+        [self cancelLongPressTimer];
+
+        // If the user was already dragging or holding right click, cleanly release it
+        if (isDragging) {
+            isDragging = NO;
+            dispatch_async(inputQueue, ^{
+                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+            });
         }
-        if (rightButtonPressed) {
-            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-            rightButtonPressed = NO;
+        if (rightButtonHeld) {
+            rightButtonHeld = NO;
+            dispatch_async(inputQueue, ^{
+                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+            });
         }
 
-        CGPoint avg = [self averagePointOfTouches:[event allTouches]];
+        // Determine exact right-click / scroll target point:
+        // Prefer the first finger placed (primaryTouch, e.g. index finger aiming at target).
+        // If both landed simultaneously, pick the leftmost finger (index finger for right-handed use)
+        // instead of the midpoint between fingers.
+        if (primaryTouch != nil && [activeTouches containsObject:primaryTouch]) {
+            twoFingerTargetLocation = [primaryTouch locationInView:view];
+        } else {
+            UITouch *t0 = activeTouches[0];
+            UITouch *t1 = activeTouches[1];
+            CGPoint p0 = [t0 locationInView:view];
+            CGPoint p1 = [t1 locationInView:view];
+            if (p0.x <= p1.x) {
+                primaryTouch = t0;
+                twoFingerTargetLocation = p0;
+            } else {
+                primaryTouch = t1;
+                twoFingerTargetLocation = p1;
+            }
+        }
+
+        CGPoint avg = [self averagePointOfTouches:activeTouches];
         twoFingerStartAvg = avg;
         twoFingerLastAvg = avg;
         twoFingerMoved = NO;
+        twoFingerRightClickFired = NO;
         accumScrollY = 0;
         accumScrollX = 0;
     }
     else if (activeCount >= 3) {
         // 3-finger gesture (keyboard toggle): cancel everything cleanly
-        [self cancelTimers];
-        if (leftButtonPressed) {
-            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-            leftButtonPressed = NO;
+        [self cancelLongPressTimer];
+        if (isDragging) {
+            isDragging = NO;
+            dispatch_async(inputQueue, ^{
+                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+            });
         }
-        if (rightButtonPressed) {
-            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-            rightButtonPressed = NO;
+        if (rightButtonHeld) {
+            rightButtonHeld = NO;
+            dispatch_async(inputQueue, ^{
+                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+            });
         }
     }
 }
 
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
-    NSUInteger activeCount = 0;
-    for (UITouch *t in [event allTouches]) {
-        if (t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled) {
-            activeCount++;
-        }
-    }
+    NSArray<UITouch *> *activeTouches = [self activeTouchesFromEvent:event];
+    NSUInteger activeCount = activeTouches.count;
 
     if (activeCount == 1 && peakTouchCount == 1) {
-        UITouch* touch = [touches anyObject];
+        UITouch* touch = activeTouches.firstObject;
         CGPoint touchLocation = [touch locationInView:view];
 
-        if (sqrt(pow((touchLocation.x / view.bounds.size.width) - (lastTouchDownLocation.x / view.bounds.size.width), 2) +
-                 pow((touchLocation.y / view.bounds.size.height) - (lastTouchDownLocation.y / view.bounds.size.height), 2)) > LONG_PRESS_ACTIVATION_DELTA) {
-            [longPressTimer invalidate];
-            longPressTimer = nil;
-            [self pressLeftButtonNow];
+        if (rightButtonHeld) {
+            // Allow dragging through context menu after long-press right click
+            [view updateCursorLocation:touchLocation isMouse:NO];
+            return;
         }
 
-        [view updateCursorLocation:touchLocation isMouse:NO];
+        if (!isDragging && hypotf(touchLocation.x - primaryDownLocation.x, touchLocation.y - primaryDownLocation.y) >= SINGLE_TOUCH_DRAG_THRESHOLD) {
+            [self cancelLongPressTimer];
+            isDragging = YES;
+            [self showRippleAtPoint:primaryDownLocation isRightClick:NO];
+            // Press left button synchronously at exact down point before moving to current location
+            [view updateCursorLocation:primaryDownLocation isMouse:NO];
+            LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+        }
+
+        if (isDragging) {
+            [view updateCursorLocation:touchLocation isMouse:NO];
+        }
     }
     else if (activeCount == 2 && peakTouchCount == 2) {
-        CGPoint avg = [self averagePointOfTouches:[event allTouches]];
+        CGPoint avg = [self averagePointOfTouches:activeTouches];
 
-        if (!twoFingerMoved && hypotf(avg.x - twoFingerStartAvg.x, avg.y - twoFingerStartAvg.y) >= 8.0f) {
+        if (!twoFingerMoved && hypotf(avg.x - twoFingerStartAvg.x, avg.y - twoFingerStartAvg.y) >= TWO_FINGER_SCROLL_THRESHOLD) {
             twoFingerMoved = YES;
-            // Position cursor at gesture center so macOS scrolls the window under the fingers
-            [view updateCursorLocation:twoFingerStartAvg isMouse:NO];
+            // Anchor cursor at the primary finger's target window before scrolling
+            [view updateCursorLocation:twoFingerTargetLocation isMouse:NO];
         }
 
         if (twoFingerMoved) {
@@ -225,7 +303,6 @@
             short scrollDeltaX = (short)accumScrollX;
             if (scrollDeltaX != 0) {
                 accumScrollX -= scrollDeltaX;
-                // Horizontal scroll sign matches macOS natural direction
                 LiSendHighResHScrollEvent(-scrollDeltaX);
             }
         }
@@ -235,72 +312,90 @@
 }
 
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
-    // Only fire end logic if all touches have ended
-    if ([[event allTouches] count] == [touches count]) {
-        [self cancelTimers];
+    BOOL allEnded = ([[event allTouches] count] == [touches count]);
+
+    // Hold-and-tap support: if primary finger stays held on target and the 2nd finger taps & lifts,
+    // fire right-click immediately at the primary finger's exact coordinates.
+    if (!allEnded && peakTouchCount == 2 && !twoFingerMoved && !twoFingerRightClickFired) {
+        if (primaryTouch != nil && ![touches containsObject:primaryTouch]) {
+            twoFingerRightClickFired = YES;
+            [self sendRightClickAtPoint:twoFingerTargetLocation];
+            return;
+        }
+    }
+
+    if (allEnded) {
+        [self cancelLongPressTimer];
 
         if (peakTouchCount == 1) {
-            if (!leftButtonPressed && !rightButtonPressed) {
-                // Quick single tap completed before LEFT_BUTTON_DELAY expired
-                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+            if (rightButtonHeld) {
+                rightButtonHeld = NO;
+                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+            } else if (isDragging) {
+                isDragging = NO;
+                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+            } else {
+                // Crisp single tap -> ripple + left click at exact tap point
+                CGPoint tapPoint = primaryDownLocation;
+                [view updateCursorLocation:tapPoint isMouse:NO];
+                [self showRippleAtPoint:tapPoint isRightClick:NO];
+                dispatch_async(inputQueue, ^{
                     LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
-                    usleep(50 * 1000);
+                    usleep(35 * 1000);
                     LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
                 });
-            } else {
-                if (leftButtonPressed) {
-                    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-                    leftButtonPressed = NO;
-                }
-                if (rightButtonPressed) {
-                    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-                    rightButtonPressed = NO;
-                }
-            }
 
-            // Remember this last touch for touch-down deadzoning
-            lastTouchUp = [touches anyObject];
-            lastTouchUpLocation = [lastTouchUp locationInView:view];
+                lastTouchUp = [touches anyObject];
+                lastTouchUpLocation = tapPoint;
+            }
         }
-        else if (peakTouchCount == 2 && !twoFingerMoved) {
-            // Two-finger tap -> Right click at the midpoint of the two fingers
-            [view updateCursorLocation:twoFingerStartAvg isMouse:NO];
-            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
-                usleep(80 * 1000);
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-            });
+        else if (peakTouchCount == 2 && !twoFingerMoved && !twoFingerRightClickFired) {
+            // Simultaneous 2-finger tap -> right click at primary (index) finger position
+            twoFingerRightClickFired = YES;
+            [self sendRightClickAtPoint:twoFingerTargetLocation];
         }
         else {
-            if (leftButtonPressed) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-                leftButtonPressed = NO;
+            if (isDragging) {
+                isDragging = NO;
+                dispatch_async(inputQueue, ^{
+                    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+                });
             }
-            if (rightButtonPressed) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-                rightButtonPressed = NO;
+            if (rightButtonHeld) {
+                rightButtonHeld = NO;
+                dispatch_async(inputQueue, ^{
+                    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+                });
             }
         }
 
+        primaryTouch = nil;
         peakTouchCount = 0;
         twoFingerMoved = NO;
+        twoFingerRightClickFired = NO;
         accumScrollY = 0;
         accumScrollX = 0;
     }
 }
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
-    [self cancelTimers];
-    if (leftButtonPressed) {
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-        leftButtonPressed = NO;
+    [self cancelLongPressTimer];
+    if (isDragging) {
+        isDragging = NO;
+        dispatch_async(inputQueue, ^{
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+        });
     }
-    if (rightButtonPressed) {
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-        rightButtonPressed = NO;
+    if (rightButtonHeld) {
+        rightButtonHeld = NO;
+        dispatch_async(inputQueue, ^{
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+        });
     }
+    primaryTouch = nil;
     peakTouchCount = 0;
     twoFingerMoved = NO;
+    twoFingerRightClickFired = NO;
     accumScrollY = 0;
     accumScrollX = 0;
 }
