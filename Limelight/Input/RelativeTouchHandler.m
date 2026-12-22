@@ -19,6 +19,9 @@ static const int REFERENCE_HEIGHT = 720;
     BOOL isDragging;
     NSTimer* dragTimer;
     NSUInteger peakTouchCount;
+    CGFloat accumDeltaX;
+    CGFloat accumDeltaY;
+    NSTimeInterval lastMouseActivityTime;
     
 #if TARGET_OS_TV
     UIGestureRecognizer* remotePressRecognizer;
@@ -58,10 +61,32 @@ static const int REFERENCE_HEIGHT = 720;
     }
 }
 
+- (float)mouseSensitivity {
+    float val = [[NSUserDefaults standardUserDefaults] floatForKey:@"MLMouseSensitivity"];
+    return (val >= 0.5f && val <= 3.0f) ? val : 1.0f;
+}
+
+- (float)scrollSensitivity {
+    float val = [[NSUserDefaults standardUserDefaults] floatForKey:@"MLScrollSensitivity"];
+    return (val >= 0.5f && val <= 3.0f) ? val : 1.0f;
+}
+
+- (void)wakeCursorIfIdle {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - lastMouseActivityTime >= 2.0) {
+        LiSendMouseMoveEvent(1, 0);
+        LiSendMouseMoveEvent(-1, 0);
+        lastMouseActivityTime = now;
+    }
+}
+
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
     touchMoved = false;
+    accumDeltaX = 0;
+    accumDeltaY = 0;
     peakTouchCount = [[event allTouches] count];
     if ([[event allTouches] count] == 1) {
+        [self wakeCursorIfIdle];
         UITouch *touch = [[event allTouches] anyObject];
         originalLocation = touchLocation = [touch locationInView:view];
         if (!isDragging) {
@@ -88,11 +113,17 @@ static const int REFERENCE_HEIGHT = 720;
         if (touchLocation.x != currentLocation.x ||
             touchLocation.y != currentLocation.y)
         {
-            int deltaX = (currentLocation.x - touchLocation.x) * (REFERENCE_WIDTH / view.bounds.size.width);
-            int deltaY = (currentLocation.y - touchLocation.y) * (REFERENCE_HEIGHT / view.bounds.size.height);
+            float sensitivity = [self mouseSensitivity];
+            accumDeltaX += (currentLocation.x - touchLocation.x) * (REFERENCE_WIDTH / view.bounds.size.width) * sensitivity;
+            accumDeltaY += (currentLocation.y - touchLocation.y) * (REFERENCE_HEIGHT / view.bounds.size.height) * sensitivity;
+            int deltaX = (int)accumDeltaX;
+            int deltaY = (int)accumDeltaY;
             
             if (deltaX != 0 || deltaY != 0) {
+                accumDeltaX -= deltaX;
+                accumDeltaY -= deltaY;
                 LiSendMouseMoveEvent(deltaX, deltaY);
+                lastMouseActivityTime = [NSDate timeIntervalSinceReferenceDate];
                 touchLocation = currentLocation;
                 
                 // If we've moved far enough to confirm this wasn't just human/machine error,
@@ -108,7 +139,9 @@ static const int REFERENCE_HEIGHT = 720;
         
         CGPoint avgLocation = CGPointMake((firstLocation.x + secondLocation.x) / 2, (firstLocation.y + secondLocation.y) / 2);
         if (touchLocation.y != avgLocation.y) {
-            LiSendHighResScrollEvent((avgLocation.y - touchLocation.y) * 10);
+            float scrollSens = [self scrollSensitivity];
+            LiSendHighResScrollEvent((short)((avgLocation.y - touchLocation.y) * 10.0f * scrollSens));
+            lastMouseActivityTime = [NSDate timeIntervalSinceReferenceDate];
         }
 
         // If we've moved far enough to confirm this wasn't just human/machine error,

@@ -429,6 +429,15 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
         _needsReconnectOnForeground = NO;
         [self startStreamSessionWithReconnecting:YES];
     }
+    else if (!_isUserExiting) {
+        // Nudge mouse slightly so macOS redraws the cursor after returning to foreground
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!self->_isBackgrounded && !self->_isUserExiting) {
+                LiSendMouseMoveEvent(1, 0);
+                LiSendMouseMoveEvent(-1, 0);
+            }
+        });
+    }
 }
 
 // This fires when the home button is pressed
@@ -498,6 +507,14 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
         [self->_streamView showOnScreenControls];
         
         [self->_controllerSupport connectionEstablished];
+
+        // Nudge cursor once on connect so macOS shows the pointer immediately
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!self->_isBackgrounded && !self->_isUserExiting) {
+                LiSendMouseMoveEvent(1, 0);
+                LiSendMouseMoveEvent(-1, 0);
+            }
+        });
         
         if (self->_settings.statsOverlay) {
             self->_statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f

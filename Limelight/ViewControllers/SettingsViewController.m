@@ -29,6 +29,10 @@ enum {
     CGSize _lastWindowSize;
     UIEdgeInsets _lastWindowSafeAreaInsets;
     CGFloat _lastWindowNativeScale;
+    UILabel *_mouseSensitivityLabel;
+    UISlider *_mouseSensitivitySlider;
+    UILabel *_scrollSensitivityLabel;
+    UISlider *_scrollSensitivitySlider;
 }
 
 @dynamic overrideUserInterfaceStyle;
@@ -351,6 +355,87 @@ static const int bitrateTable[] = {
     [self.bitrateSlider addTarget:self action:@selector(bitrateSliderMoved) forControlEvents:UIControlEventValueChanged];
     [self updateBitrateText];
     [self updateResolutionDisplayViewText];
+    [self setupSensitivityControls];
+}
+
+- (void)setupSensitivityControls {
+    CGFloat baseX = self.bitrateLabel.frame.origin.x;
+    CGFloat sliderX = self.bitrateSlider.frame.origin.x;
+    CGFloat controlWidth = self.bitrateSlider.frame.size.width;
+    if (controlWidth <= 0) {
+        controlWidth = 220;
+    }
+
+    CGFloat maxY = 0;
+    for (UIView *sub in self.scrollView.subviews) {
+        if ([sub isKindOfClass:[UILabel class]] ||
+            [sub isKindOfClass:[UISegmentedControl class]] ||
+            [sub isKindOfClass:[UISlider class]]) {
+            CGFloat bottom = CGRectGetMaxY(sub.frame);
+            if (bottom > maxY) {
+                maxY = bottom;
+            }
+        }
+    }
+
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    float mouseSens = [defaults floatForKey:@"MLMouseSensitivity"];
+    if (mouseSens < 0.5f || mouseSens > 3.0f) {
+        mouseSens = 1.0f;
+    }
+    float scrollSens = [defaults floatForKey:@"MLScrollSensitivity"];
+    if (scrollSens < 0.5f || scrollSens > 3.0f) {
+        scrollSens = 1.0f;
+    }
+
+    CGFloat y = maxY + 20;
+    _mouseSensitivityLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 24)];
+    _mouseSensitivityLabel.font = self.bitrateLabel.font;
+    _mouseSensitivityLabel.textColor = self.bitrateLabel.textColor ?: [UIColor whiteColor];
+    [self.scrollView addSubview:_mouseSensitivityLabel];
+
+    y += 28;
+    _mouseSensitivitySlider = [[UISlider alloc] initWithFrame:CGRectMake(sliderX, y, controlWidth, 31)];
+    _mouseSensitivitySlider.minimumValue = 0.5f;
+    _mouseSensitivitySlider.maximumValue = 3.0f;
+    _mouseSensitivitySlider.value = mouseSens;
+    [_mouseSensitivitySlider addTarget:self action:@selector(mouseSensitivityChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:_mouseSensitivitySlider];
+
+    y += 42;
+    _scrollSensitivityLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 24)];
+    _scrollSensitivityLabel.font = self.bitrateLabel.font;
+    _scrollSensitivityLabel.textColor = self.bitrateLabel.textColor ?: [UIColor whiteColor];
+    [self.scrollView addSubview:_scrollSensitivityLabel];
+
+    y += 28;
+    _scrollSensitivitySlider = [[UISlider alloc] initWithFrame:CGRectMake(sliderX, y, controlWidth, 31)];
+    _scrollSensitivitySlider.minimumValue = 0.5f;
+    _scrollSensitivitySlider.maximumValue = 3.0f;
+    _scrollSensitivitySlider.value = scrollSens;
+    [_scrollSensitivitySlider addTarget:self action:@selector(scrollSensitivityChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:_scrollSensitivitySlider];
+
+    [self updateSensitivityLabels];
+}
+
+- (void)updateSensitivityLabels {
+    float mouseSens = roundf(_mouseSensitivitySlider.value * 10.0f) / 10.0f;
+    float scrollSens = roundf(_scrollSensitivitySlider.value * 10.0f) / 10.0f;
+    _mouseSensitivityLabel.text = [NSString stringWithFormat:@"鼠标灵敏度: %.1fx", mouseSens];
+    _scrollSensitivityLabel.text = [NSString stringWithFormat:@"滚动灵敏度: %.1fx", scrollSens];
+}
+
+- (void)mouseSensitivityChanged:(UISlider *)sender {
+    float val = roundf(sender.value * 10.0f) / 10.0f;
+    [[NSUserDefaults standardUserDefaults] setFloat:val forKey:@"MLMouseSensitivity"];
+    [self updateSensitivityLabels];
+}
+
+- (void)scrollSensitivityChanged:(UISlider *)sender {
+    float val = roundf(sender.value * 10.0f) / 10.0f;
+    [[NSUserDefaults standardUserDefaults] setFloat:val forKey:@"MLScrollSensitivity"];
+    [self updateSensitivityLabels];
 }
 
 - (void) touchModeChanged {
