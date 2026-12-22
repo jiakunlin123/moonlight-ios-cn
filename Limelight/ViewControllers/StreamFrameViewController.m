@@ -336,7 +336,7 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     return y + 68.0f;
 }
 
-- (CGFloat)addDrawerSwitchRowToCard:(UIView *)card title:(NSString *)title isOn:(BOOL)isOn action:(SEL)action outSwitch:(UISwitch **)outSw atY:(CGFloat)y {
+- (CGFloat)addDrawerSwitchRowToCard:(UIView *)card title:(NSString *)title isOn:(BOOL)isOn action:(SEL)action outSwitch:(UISwitch * __strong *)outSw atY:(CGFloat)y {
     CGFloat rowH = 44.0f;
     CGFloat cardW = card.bounds.size.width;
     UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(12.0f, y, cardW - 78.0f, rowH)];
@@ -356,7 +356,7 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     return y + rowH;
 }
 
-- (CGFloat)addDrawerSliderRowToCard:(UIView *)card title:(NSString *)title valueText:(NSString *)valText slider:(UISlider *)slider outValLabel:(UILabel **)outLb atY:(CGFloat)y {
+- (CGFloat)addDrawerSliderRowToCard:(UIView *)card title:(NSString *)title valueText:(NSString *)valText slider:(UISlider *)slider outValLabel:(UILabel * __strong *)outLb atY:(CGFloat)y {
     CGFloat innerW = card.bounds.size.width - 24.0f;
     UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(12.0f, y + 9.0f, innerW - 72.0f, 18.0f)];
     lb.text = title;

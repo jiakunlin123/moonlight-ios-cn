@@ -516,7 +516,7 @@ static const int bitrateTable[] = {
     return y + 74.0f;
 }
 
-- (CGFloat)addSwitchRowToCard:(UIView *)card title:(NSString *)title isOn:(BOOL)isOn action:(SEL)action outSwitch:(UISwitch **)outSw atY:(CGFloat)y {
+- (CGFloat)addSwitchRowToCard:(UIView *)card title:(NSString *)title isOn:(BOOL)isOn action:(SEL)action outSwitch:(UISwitch * __strong *)outSw atY:(CGFloat)y {
     CGFloat rowH = 46.0f;
     CGFloat cardW = card.bounds.size.width;
     UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(14.0f, y, cardW - 84.0f, rowH)];
@@ -536,7 +536,7 @@ static const int bitrateTable[] = {
     return y + rowH;
 }
 
-- (CGFloat)addSliderRowToCard:(UIView *)card title:(NSString *)title slider:(UISlider *)slider valueLabel:(UILabel **)outValLabel atY:(CGFloat)y {
+- (CGFloat)addSliderRowToCard:(UIView *)card title:(NSString *)title slider:(UISlider *)slider valueLabel:(UILabel * __strong *)outValLabel atY:(CGFloat)y {
     CGFloat innerW = card.bounds.size.width - 28.0f;
     UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(14.0f, y + 10.0f, innerW - 76.0f, 20.0f)];
     lb.text = title;
