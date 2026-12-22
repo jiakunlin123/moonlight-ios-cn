@@ -857,7 +857,7 @@ static NSMutableSet* hostList;
                                           preferredStyle:UIAlertControllerStyleActionSheet];
     
     [alertController addAction:[UIAlertAction
-                                actionWithTitle:currentApp == nil ? @"启动应用" : ([app.id isEqualToString:currentApp.id] ? @"恢复应用" : @"恢复当前运行的应用") style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+                                actionWithTitle:currentApp == nil ? @"进入远程" : ([app.id isEqualToString:currentApp.id] ? @"进入远程" : @"回到当前远程会话") style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
         if (currentApp != nil) {
             Log(LOG_I, @"Resuming application: %@", currentApp.name);
             [self prepareToStreamApp:currentApp];
