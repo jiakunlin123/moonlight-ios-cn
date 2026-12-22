@@ -1,8 +1,12 @@
-name: Build Moonlight CN IPA
+name: Build NNRemote IPA
 
 on:
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - 'README.md'
+      - 'README.upstream.md'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
