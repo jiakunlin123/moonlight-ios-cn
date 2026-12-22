@@ -64,9 +64,137 @@
 }
 
 #if !TARGET_OS_TV
+NSString * const NNThemeDidChangeNotification = @"NNThemeDidChangeNotification";
+
 + (void) launchUrl:(NSString*)urlString {
     [[UIApplication sharedApplication] openURL:[NSURL URLWithString:urlString] options:@{} completionHandler:nil];
 }
+
++ (NSInteger) appearanceMode {
+    NSNumber *val = [[NSUserDefaults standardUserDefaults] objectForKey:@"MLAppearanceMode"];
+    if (val == nil) {
+        return 0; // Follow System by default
+    }
+    NSInteger m = [val integerValue];
+    return (m >= 0 && m <= 2) ? m : 0;
+}
+
++ (void) setAppearanceMode:(NSInteger)mode {
+    NSInteger clamped = (mode >= 0 && mode <= 2) ? mode : 0;
+    [[NSUserDefaults standardUserDefaults] setInteger:clamped forKey:@"MLAppearanceMode"];
+    [self applyAppearanceModeToAllWindows];
+}
+
++ (void) applyAppearanceModeToAllWindows {
+    NSInteger mode = [self appearanceMode];
+    UIUserInterfaceStyle style = UIUserInterfaceStyleUnspecified;
+    if (mode == 1) {
+        style = UIUserInterfaceStyleLight;
+    } else if (mode == 2) {
+        style = UIUserInterfaceStyleDark;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]]) {
+                for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                    window.overrideUserInterfaceStyle = style;
+                }
+            }
+        }
+        [[NSNotificationCenter defaultCenter] postNotificationName:NNThemeDidChangeNotification object:nil];
+    });
+}
+
++ (UIColor *) nnCanvasBackgroundColor {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
+            return [UIColor colorWithRed:0.945 green:0.955 blue:0.968 alpha:1.0]; // #F1F4F7 cool anodized aluminum white
+        }
+        return [UIColor colorWithRed:0.078 green:0.082 blue:0.094 alpha:1.0]; // #141518 deep slate charcoal
+    }];
+}
+
++ (UIColor *) nnCardBackgroundColor {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
+            return [UIColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:0.94];
+        }
+        return [UIColor colorWithRed:0.118 green:0.125 blue:0.145 alpha:0.86];
+    }];
+}
+
++ (UIColor *) nnCardBorderColor {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
+            return [UIColor colorWithWhite:0.0 alpha:0.08];
+        }
+        return [UIColor colorWithWhite:1.0 alpha:0.14];
+    }];
+}
+
++ (UIColor *) nnPrimaryTextColor {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
+            return [UIColor colorWithRed:0.08 green:0.09 blue:0.11 alpha:1.0];
+        }
+        return [UIColor whiteColor];
+    }];
+}
+
++ (UIColor *) nnSecondaryTextColor {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
+            return [UIColor colorWithRed:0.08 green:0.09 blue:0.11 alpha:0.55];
+        }
+        return [UIColor colorWithWhite:1.0 alpha:0.52];
+    }];
+}
+
++ (UIColor *) nnAccentBlueColor {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
+            return [UIColor colorWithRed:0.0 green:0.478 blue:1.0 alpha:1.0]; // #007AFF
+        }
+        return [UIColor colorWithRed:0.039 green:0.518 blue:1.0 alpha:1.0]; // #0A84FF
+    }];
+}
+
++ (UIColor *) nnSegmentBackgroundColor {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleLight) {
+            return [UIColor colorWithWhite:0.0 alpha:0.06];
+        }
+        return [UIColor colorWithWhite:1.0 alpha:0.08];
+    }];
+}
+
++ (NSInteger) keyboardMode {
+    return [[NSUserDefaults standardUserDefaults] integerForKey:@"MLKeyboardMode"] == 1 ? 1 : 0;
+}
+
++ (void) setKeyboardMode:(NSInteger)mode {
+    [[NSUserDefaults standardUserDefaults] setInteger:(mode == 1 ? 1 : 0) forKey:@"MLKeyboardMode"];
+}
+
++ (float) floatingKeyboardScale {
+    float val = [[NSUserDefaults standardUserDefaults] floatForKey:@"MLFloatingKeyboardScale"];
+    return (val >= 0.7f && val <= 1.3f) ? val : 1.0f;
+}
+
++ (void) setFloatingKeyboardScale:(float)scale {
+    float clamped = MAX(0.7f, MIN(1.3f, scale));
+    [[NSUserDefaults standardUserDefaults] setFloat:clamped forKey:@"MLFloatingKeyboardScale"];
+}
+
++ (NSInteger) selectedDisplayIndex {
+    return [[NSUserDefaults standardUserDefaults] integerForKey:@"MLSelectedDisplayIndex"] == 1 ? 1 : 0;
+}
+
++ (void) setSelectedDisplayIndex:(NSInteger)index {
+    [[NSUserDefaults standardUserDefaults] setInteger:(index == 1 ? 1 : 0) forKey:@"MLSelectedDisplayIndex"];
+}
+#else
+NSString * const NNThemeDidChangeNotification = @"NNThemeDidChangeNotification";
 #endif
 
 + (void) addHelpOptionToDialog:(UIAlertController*)dialog {

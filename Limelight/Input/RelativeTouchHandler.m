@@ -22,6 +22,8 @@ static const int REFERENCE_HEIGHT = 720;
     CGFloat accumDeltaX;
     CGFloat accumDeltaY;
     NSTimeInterval lastMouseActivityTime;
+    NSTimeInterval lastSingleTapUpTime;
+    dispatch_queue_t clickQueue;
     
 #if TARGET_OS_TV
     UIGestureRecognizer* remotePressRecognizer;
@@ -34,6 +36,7 @@ static const int REFERENCE_HEIGHT = 720;
 - (id)initWithView:(StreamView*)view {
     self = [self init];
     self->view = view;
+    self->clickQueue = dispatch_queue_create("com.nnremote.relative.click", DISPATCH_QUEUE_SERIAL);
     
 #if TARGET_OS_TV
     remotePressRecognizer = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(remoteButtonPressed:)];
@@ -55,9 +58,12 @@ static const int REFERENCE_HEIGHT = 720;
 }
 
 - (void)onDragStart:(NSTimer*)timer {
-    if (!touchMoved && !isDragging){
+    dragTimer = nil;
+    if (!touchMoved && !isDragging && peakTouchCount == 1){
         isDragging = true;
-        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+        dispatch_async(clickQueue, ^{
+            LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+        });
     }
 }
 
@@ -84,24 +90,58 @@ static const int REFERENCE_HEIGHT = 720;
     touchMoved = false;
     accumDeltaX = 0;
     accumDeltaY = 0;
-    peakTouchCount = [[event allTouches] count];
-    if ([[event allTouches] count] == 1) {
+    NSUInteger count = [[event allTouches] count];
+    if (count > peakTouchCount) {
+        peakTouchCount = count;
+    }
+    if (count == 1) {
+        peakTouchCount = 1;
         [self wakeCursorIfIdle];
         UITouch *touch = [[event allTouches] anyObject];
         originalLocation = touchLocation = [touch locationInView:view];
-        if (!isDragging) {
-            dragTimer = [NSTimer scheduledTimerWithTimeInterval:0.650
+        [dragTimer invalidate];
+        dragTimer = nil;
+
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (!isDragging && (now - lastSingleTapUpTime) <= 0.32) {
+            // Double-tap-and-hold drag: immediately hold left button on the 2nd touch down
+            lastSingleTapUpTime = 0;
+            isDragging = true;
+            dispatch_async(clickQueue, ^{
+                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+            });
+        } else if (!isDragging) {
+            // Shortened single-finger long-press drag delay (0.35s)
+            dragTimer = [NSTimer scheduledTimerWithTimeInterval:0.350
                                                      target:self
                                                    selector:@selector(onDragStart:)
                                                    userInfo:nil
                                                     repeats:NO];
         }
     }
-    else if ([[event allTouches] count] == 2) {
+    else if (count == 2) {
+        [dragTimer invalidate];
+        dragTimer = nil;
+        if (isDragging) {
+            isDragging = false;
+            dispatch_async(clickQueue, ^{
+                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+            });
+        }
         CGPoint firstLocation = [[[[event allTouches] allObjects] objectAtIndex:0] locationInView:view];
         CGPoint secondLocation = [[[[event allTouches] allObjects] objectAtIndex:1] locationInView:view];
         
         originalLocation = touchLocation = CGPointMake((firstLocation.x + secondLocation.x) / 2, (firstLocation.y + secondLocation.y) / 2);
+    }
+    else if (count >= 3) {
+        [dragTimer invalidate];
+        dragTimer = nil;
+        if (isDragging) {
+            isDragging = false;
+            dispatch_async(clickQueue, ^{
+                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+            });
+        }
     }
 }
 
@@ -159,33 +199,32 @@ static const int REFERENCE_HEIGHT = 720;
     dragTimer = nil;
     if (isDragging) {
         isDragging = false;
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+        dispatch_async(clickQueue, ^{
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+        });
     } else if (!touchMoved) {
         if (peakTouchCount == 2) {
-            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+            lastSingleTapUpTime = 0;
+            dispatch_async(clickQueue, ^{
                 Log(LOG_D, @"Sending right mouse button press");
                 
                 LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
-                
-                // Wait 100 ms to simulate a real button press
-                usleep(100 * 1000);
-                
+                usleep(60 * 1000);
                 LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
             });
         } else if (peakTouchCount == 1) {
-            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
-                if (!self->isDragging){
-                    Log(LOG_D, @"Sending left mouse button press");
-                    
-                    LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
-                    
-                    // Wait 100 ms to simulate a real button press
-                    usleep(100 * 1000);
-                }
-                self->isDragging = false;
+            lastSingleTapUpTime = [NSDate timeIntervalSinceReferenceDate];
+            dispatch_async(clickQueue, ^{
+                Log(LOG_D, @"Sending left mouse button press");
+                
+                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+                usleep(35 * 1000);
                 LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
             });
         }
+    }
+    if ([[event allTouches] count] == [touches count]) {
+        peakTouchCount = 0;
     }
     
     // We we're moving from 2+ touches to 1. Synchronize the current position

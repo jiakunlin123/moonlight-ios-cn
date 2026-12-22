@@ -30,9 +30,22 @@ enum {
     UIEdgeInsets _lastWindowSafeAreaInsets;
     CGFloat _lastWindowNativeScale;
     UILabel *_mouseSensitivityLabel;
+    UILabel *_mouseSensitivityValueLabel;
     UISlider *_mouseSensitivitySlider;
     UILabel *_scrollSensitivityLabel;
+    UILabel *_scrollSensitivityValueLabel;
     UISlider *_scrollSensitivitySlider;
+    UILabel *_settingsHeaderLabel;
+    UILabel *_versionBadgeLabel;
+    UILabel *_appearanceLabel;
+    UISegmentedControl *_appearanceSelector;
+    UILabel *_displayLabel;
+    UISegmentedControl *_displaySelector;
+    UILabel *_keyboardModeLabel;
+    UISegmentedControl *_keyboardModeSelector;
+    UILabel *_floatingKbScaleLabel;
+    UILabel *_floatingKbScaleValueLabel;
+    UISlider *_floatingKbScaleSlider;
 }
 
 @dynamic overrideUserInterfaceStyle;
@@ -215,8 +228,12 @@ static const int bitrateTable[] = {
 - (void)viewDidLoad {
     [super viewDidLoad];
 
-    // Always run settings in dark mode because we want the light fonts
-    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    // Support Follow System / Light / Dark dynamically
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
+    self.view.backgroundColor = [Utils nnCanvasBackgroundColor];
+    self.scrollView.backgroundColor = [Utils nnCanvasBackgroundColor];
+    [self registerForTraitChanges:@[[UITraitUserInterfaceStyle class]] withAction:@selector(refreshSettingsThemeColors)];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshSettingsThemeColors) name:NNThemeDidChangeNotification object:nil];
     
     DataManager* dataMan = [[DataManager alloc] init];
     TemporarySettings* currentSettings = [dataMan getSettings];
@@ -355,10 +372,54 @@ static const int bitrateTable[] = {
     [self.bitrateSlider addTarget:self action:@selector(bitrateSliderMoved) forControlEvents:UIControlEventValueChanged];
     [self updateBitrateText];
     [self updateResolutionDisplayViewText];
-    [self setupSensitivityControls];
+    [self applyProStudioThemeAndSensitivityControls];
 }
 
-- (void)setupSensitivityControls {
+- (void)refreshSettingsThemeColors {
+    self.view.backgroundColor = [Utils nnCanvasBackgroundColor];
+    self.scrollView.backgroundColor = [Utils nnCanvasBackgroundColor];
+
+    UIColor *appleBlue = [Utils nnAccentBlueColor];
+    UIColor *primaryText = [Utils nnPrimaryTextColor];
+    UIColor *secondaryText = [Utils nnSecondaryTextColor];
+    UIColor *segBg = [Utils nnSegmentBackgroundColor];
+    BOOL light = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
+    UIColor *trackMuted = light ? [UIColor colorWithWhite:0.0 alpha:0.12] : [UIColor colorWithWhite:1.0 alpha:0.16];
+
+    for (UIView *sub in self.scrollView.subviews) {
+        if ([sub isKindOfClass:[UISegmentedControl class]]) {
+            UISegmentedControl *seg = (UISegmentedControl *)sub;
+            seg.selectedSegmentTintColor = appleBlue;
+            seg.backgroundColor = segBg;
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: primaryText} forState:UIControlStateNormal];
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor]} forState:UIControlStateSelected];
+        } else if ([sub isKindOfClass:[UISlider class]]) {
+            UISlider *sl = (UISlider *)sub;
+            sl.minimumTrackTintColor = appleBlue;
+            sl.maximumTrackTintColor = trackMuted;
+        } else if ([sub isKindOfClass:[UILabel class]]) {
+            UILabel *lb = (UILabel *)sub;
+            if (lb == _versionBadgeLabel) {
+                lb.textColor = secondaryText;
+            } else if (lb == _mouseSensitivityValueLabel || lb == _scrollSensitivityValueLabel || lb == _floatingKbScaleValueLabel) {
+                lb.textColor = appleBlue;
+            } else {
+                lb.textColor = primaryText;
+            }
+        }
+    }
+
+    self.resolutionDisplayView.backgroundColor = light ? [UIColor colorWithWhite:0.0 alpha:0.05] : [UIColor colorWithWhite:1.0 alpha:0.07];
+    self.resolutionDisplayView.layer.borderWidth = 0.5f;
+    self.resolutionDisplayView.layer.borderColor = [Utils nnCardBorderColor].CGColor;
+    for (UIView *sv in self.resolutionDisplayView.subviews) {
+        if ([sv isKindOfClass:[UILabel class]]) {
+            ((UILabel *)sv).textColor = primaryText;
+        }
+    }
+}
+
+- (void)applyProStudioThemeAndSensitivityControls {
     CGFloat baseX = self.bitrateLabel.frame.origin.x;
     CGFloat sliderX = self.bitrateSlider.frame.origin.x;
     CGFloat controlWidth = self.bitrateSlider.frame.size.width;
@@ -366,8 +427,6 @@ static const int bitrateTable[] = {
         controlWidth = 260;
     }
 
-    // Find top-most existing subview and shift all existing controls down so
-    // sensitivity sliders appear right at the top of Settings (immediately visible).
     CGFloat minY = CGFLOAT_MAX;
     for (UIView *sub in self.scrollView.subviews) {
         if ([sub isKindOfClass:[UILabel class]] ||
@@ -383,7 +442,8 @@ static const int bitrateTable[] = {
         minY = 20;
     }
 
-    CGFloat shiftDown = 148.0f;
+    // Shift legacy controls down to make clean room for Pro Studio header + new controls
+    CGFloat shiftDown = 472.0f;
     for (UIView *sub in self.scrollView.subviews) {
         if ([sub isKindOfClass:[UILabel class]] ||
             [sub isKindOfClass:[UISegmentedControl class]] ||
@@ -395,21 +455,100 @@ static const int bitrateTable[] = {
         }
     }
 
+    CGFloat y = minY;
+
+    // 1. Header row: "连接设置" + "NN远程 v1.0.0"
+    _settingsHeaderLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth - 110, 28)];
+    _settingsHeaderLabel.text = @"连接设置";
+    _settingsHeaderLabel.font = [UIFont systemFontOfSize:22.0f weight:UIFontWeightBold];
+    [self.scrollView addSubview:_settingsHeaderLabel];
+
+    NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0";
+    _versionBadgeLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX + controlWidth - 110, y + 5, 110, 20)];
+    _versionBadgeLabel.text = [NSString stringWithFormat:@"NN远程 v%@", ver];
+    _versionBadgeLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0f weight:UIFontWeightMedium];
+    _versionBadgeLabel.textAlignment = NSTextAlignmentRight;
+    [self.scrollView addSubview:_versionBadgeLabel];
+
+    // 2. Appearance Mode (Follow System / Light / Dark)
+    y += 44;
+    _appearanceLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 22)];
+    _appearanceLabel.text = @"外观模式";
+    _appearanceLabel.font = self.bitrateLabel.font;
+    [self.scrollView addSubview:_appearanceLabel];
+
+    y += 28;
+    _appearanceSelector = [[UISegmentedControl alloc] initWithItems:@[@"跟随系统", @"浅色", @"深色"]];
+    _appearanceSelector.frame = CGRectMake(sliderX, y, controlWidth, 30);
+    _appearanceSelector.selectedSegmentIndex = [Utils appearanceMode];
+    [_appearanceSelector addTarget:self action:@selector(appearanceModeChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:_appearanceSelector];
+
+    // 3. Default Display (Primary / Secondary)
+    y += 42;
+    _displayLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 22)];
+    _displayLabel.text = @"默认显示器";
+    _displayLabel.font = self.bitrateLabel.font;
+    [self.scrollView addSubview:_displayLabel];
+
+    y += 28;
+    _displaySelector = [[UISegmentedControl alloc] initWithItems:@[@"主屏 (1)", @"副屏 (2)"]];
+    _displaySelector.frame = CGRectMake(sliderX, y, controlWidth, 30);
+    _displaySelector.selectedSegmentIndex = [Utils selectedDisplayIndex];
+    [_displaySelector addTarget:self action:@selector(displaySelectorChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:_displaySelector];
+
+    // 4. Keyboard Mode (System / Floating Mac Numpad)
+    y += 42;
+    _keyboardModeLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 22)];
+    _keyboardModeLabel.text = @"键盘方案";
+    _keyboardModeLabel.font = self.bitrateLabel.font;
+    [self.scrollView addSubview:_keyboardModeLabel];
+
+    y += 28;
+    _keyboardModeSelector = [[UISegmentedControl alloc] initWithItems:@[@"系统键盘", @"悬浮全键盘"]];
+    _keyboardModeSelector.frame = CGRectMake(sliderX, y, controlWidth, 30);
+    _keyboardModeSelector.selectedSegmentIndex = [Utils keyboardMode];
+    [_keyboardModeSelector addTarget:self action:@selector(keyboardModeChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:_keyboardModeSelector];
+
+    // 5. Floating Keyboard Scale (0.7x - 1.3x)
+    y += 42;
+    _floatingKbScaleLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth - 60, 22)];
+    _floatingKbScaleLabel.text = @"悬浮键盘大小";
+    _floatingKbScaleLabel.font = self.bitrateLabel.font;
+    [self.scrollView addSubview:_floatingKbScaleLabel];
+
+    _floatingKbScaleValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX + controlWidth - 60, y, 60, 22)];
+    _floatingKbScaleValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0f weight:UIFontWeightSemibold];
+    _floatingKbScaleValueLabel.textAlignment = NSTextAlignmentRight;
+    [self.scrollView addSubview:_floatingKbScaleValueLabel];
+
+    y += 28;
+    _floatingKbScaleSlider = [[UISlider alloc] initWithFrame:CGRectMake(sliderX, y, controlWidth, 31)];
+    _floatingKbScaleSlider.minimumValue = 0.7f;
+    _floatingKbScaleSlider.maximumValue = 1.3f;
+    _floatingKbScaleSlider.value = [Utils floatingKeyboardScale];
+    [_floatingKbScaleSlider addTarget:self action:@selector(floatingKbScaleChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:_floatingKbScaleSlider];
+
+    // 6. Mouse & Scroll Sensitivity
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     float mouseSens = [defaults floatForKey:@"MLMouseSensitivity"];
-    if (mouseSens < 0.5f || mouseSens > 3.0f) {
-        mouseSens = 1.0f;
-    }
+    if (mouseSens < 0.5f || mouseSens > 3.0f) mouseSens = 1.0f;
     float scrollSens = [defaults floatForKey:@"MLScrollSensitivity"];
-    if (scrollSens < 0.5f || scrollSens > 3.0f) {
-        scrollSens = 1.0f;
-    }
+    if (scrollSens < 0.5f || scrollSens > 3.0f) scrollSens = 1.0f;
 
-    CGFloat y = minY;
-    _mouseSensitivityLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 24)];
+    y += 42;
+    _mouseSensitivityLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth - 60, 22)];
+    _mouseSensitivityLabel.text = @"鼠标灵敏度";
     _mouseSensitivityLabel.font = self.bitrateLabel.font;
-    _mouseSensitivityLabel.textColor = self.bitrateLabel.textColor ?: [UIColor whiteColor];
     [self.scrollView addSubview:_mouseSensitivityLabel];
+
+    _mouseSensitivityValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX + controlWidth - 60, y, 60, 22)];
+    _mouseSensitivityValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0f weight:UIFontWeightSemibold];
+    _mouseSensitivityValueLabel.textAlignment = NSTextAlignmentRight;
+    [self.scrollView addSubview:_mouseSensitivityValueLabel];
 
     y += 28;
     _mouseSensitivitySlider = [[UISlider alloc] initWithFrame:CGRectMake(sliderX, y, controlWidth, 31)];
@@ -420,10 +559,15 @@ static const int bitrateTable[] = {
     [self.scrollView addSubview:_mouseSensitivitySlider];
 
     y += 42;
-    _scrollSensitivityLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 24)];
+    _scrollSensitivityLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth - 60, 22)];
+    _scrollSensitivityLabel.text = @"滚动灵敏度";
     _scrollSensitivityLabel.font = self.bitrateLabel.font;
-    _scrollSensitivityLabel.textColor = self.bitrateLabel.textColor ?: [UIColor whiteColor];
     [self.scrollView addSubview:_scrollSensitivityLabel];
+
+    _scrollSensitivityValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX + controlWidth - 60, y, 60, 22)];
+    _scrollSensitivityValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0f weight:UIFontWeightSemibold];
+    _scrollSensitivityValueLabel.textAlignment = NSTextAlignmentRight;
+    [self.scrollView addSubview:_scrollSensitivityValueLabel];
 
     y += 28;
     _scrollSensitivitySlider = [[UISlider alloc] initWithFrame:CGRectMake(sliderX, y, controlWidth, 31)];
@@ -434,13 +578,34 @@ static const int bitrateTable[] = {
     [self.scrollView addSubview:_scrollSensitivitySlider];
 
     [self updateSensitivityLabels];
+    [self refreshSettingsThemeColors];
+}
+
+- (void)appearanceModeChanged:(UISegmentedControl *)sender {
+    [Utils setAppearanceMode:sender.selectedSegmentIndex];
+}
+
+- (void)displaySelectorChanged:(UISegmentedControl *)sender {
+    [Utils setSelectedDisplayIndex:sender.selectedSegmentIndex];
+}
+
+- (void)keyboardModeChanged:(UISegmentedControl *)sender {
+    [Utils setKeyboardMode:sender.selectedSegmentIndex];
+}
+
+- (void)floatingKbScaleChanged:(UISlider *)sender {
+    float val = roundf(sender.value * 20.0f) / 20.0f;
+    [Utils setFloatingKeyboardScale:val];
+    [self updateSensitivityLabels];
 }
 
 - (void)updateSensitivityLabels {
     float mouseSens = roundf(_mouseSensitivitySlider.value * 10.0f) / 10.0f;
     float scrollSens = roundf(_scrollSensitivitySlider.value * 10.0f) / 10.0f;
-    _mouseSensitivityLabel.text = [NSString stringWithFormat:@"鼠标灵敏度: %.1fx", mouseSens];
-    _scrollSensitivityLabel.text = [NSString stringWithFormat:@"滚动灵敏度: %.1fx", scrollSens];
+    float kbScale = roundf(_floatingKbScaleSlider.value * 20.0f) / 20.0f;
+    _mouseSensitivityValueLabel.text = [NSString stringWithFormat:@"%.1fx", mouseSens];
+    _scrollSensitivityValueLabel.text = [NSString stringWithFormat:@"%.1fx", scrollSens];
+    _floatingKbScaleValueLabel.text = [NSString stringWithFormat:@"%d%%", (int)roundf(kbScale * 100.0f)];
 }
 
 - (void)mouseSensitivityChanged:(UISlider *)sender {

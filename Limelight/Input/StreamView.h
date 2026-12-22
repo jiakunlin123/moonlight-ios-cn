@@ -32,6 +32,10 @@
 
 #if !TARGET_OS_TV
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse;
+- (void) setAbsoluteTouchModeEnabled:(BOOL)absolute;
+- (void) toggleKeyboardVisibility;
+- (void) applyKeyboardModeFromPreferences;
+- (void) updateFloatingKeyboardScale:(float)scale;
 #endif
 
 @end

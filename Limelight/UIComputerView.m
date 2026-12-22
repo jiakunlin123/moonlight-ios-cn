@@ -1,123 +1,269 @@
 //
 //  UIComputerView.m
-//  Moonlight
-//
-//  Created by Diego Waxemberg on 10/22/14.
-//  Copyright (c) 2014 Moonlight Stream. All rights reserved.
+//  NN远程 (Theme A: Aluminum & Liquid Glass Pro Studio — Light & Dark adaptive)
 //
 
 #import "UIComputerView.h"
+#import "Utils.h"
 
 @implementation UIComputerView {
     TemporaryHost* _host;
-    UIImageView* _hostIcon;
-    UILabel* _hostLabel;
-    UIImageView* _hostOverlay;
-    UIActivityIndicatorView* _hostSpinner;
+    BOOL _isAddCard;
     id<HostCallback> _callback;
-    CGSize _labelSize;
+
+    UIView* _cardView;
+    UIVisualEffectView* _blurView;
+    CAGradientLayer* _sheenLayer;
+    CAShapeLayer* _dashedBorderLayer;
+
+    UIView* _statusDot;
+    UILabel* _statusLabel;
+    UIActivityIndicatorView* _hostSpinner;
+
+    UIImageView* _deviceIconView;
+    UILabel* _hostLabel;
+    UILabel* _subtitleLabel;
+
+    UIView* _ctaPill;
+    UILabel* _ctaLabel;
 }
+
 static const float REFRESH_CYCLE = 2.0f;
 
+- (CGSize)cardSizeForCurrentDevice {
 #if TARGET_OS_TV
-static const int ITEM_PADDING = 50;
-static const int LABEL_DY = 40;
-#else
-static const int ITEM_PADDING = 0;
-static const int LABEL_DY = 20;
-#endif
-
-- (id) init {
-    self = [super init];
-        
-#if TARGET_OS_TV
-    self.frame = CGRectMake(0, 0, 400, 400);
+    return CGSizeMake(420, 440);
 #else
     if ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad) {
-        self.frame = CGRectMake(0, 0, 200, 200);
+        return CGSizeMake(272, 296);
     } else {
-        self.frame = CGRectMake(0, 0, 100, 100);
+        return CGSizeMake(210, 232);
     }
 #endif
-    
-    _hostIcon = [[UIImageView alloc] initWithFrame:self.frame];
-    [_hostIcon setImage:[UIImage imageNamed:@"Computer"]];
-    
-    self.layer.shadowColor = [[UIColor blackColor] CGColor];
-    self.layer.shadowOffset = CGSizeMake(5,8);
-    self.layer.shadowOpacity = 0.3;
+}
+
+- (UIImage *)hardwareIconImage {
+    UIImage *macMini = [UIImage imageNamed:@"MacMiniIcon"];
+    if (macMini != nil) {
+        return macMini;
+    }
+#if !TARGET_OS_TV
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:54 weight:UIImageSymbolWeightLight];
+    UIImage *sym = [UIImage systemImageNamed:@"macmini.fill" withConfiguration:cfg]
+                ?: [UIImage systemImageNamed:@"desktopcomputer" withConfiguration:cfg];
+    if (sym != nil) {
+        return [sym imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    }
+#endif
+    return [UIImage imageNamed:@"Computer"];
+}
+
+- (BOOL)isLightAppearance {
+#if !TARGET_OS_TV
+    return self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
+#else
+    return NO;
+#endif
+}
+
+- (void)applyThemeStyling {
+    BOOL light = [self isLightAppearance];
+    if (_isAddCard) {
+        _cardView.backgroundColor = light
+            ? [UIColor colorWithWhite:0.0 alpha:0.025]
+            : [UIColor colorWithWhite:1.0 alpha:0.035];
+        _dashedBorderLayer.strokeColor = light
+            ? [UIColor colorWithWhite:0.0 alpha:0.18].CGColor
+            : [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+        _deviceIconView.tintColor = light
+            ? [UIColor colorWithWhite:0.0 alpha:0.42]
+            : [UIColor colorWithWhite:1.0 alpha:0.45];
+        _hostLabel.textColor = light
+            ? [UIColor colorWithWhite:0.0 alpha:0.55]
+            : [UIColor colorWithWhite:1.0 alpha:0.55];
+    } else {
+#if !TARGET_OS_TV
+        _cardView.backgroundColor = [Utils nnCardBackgroundColor];
+        _cardView.layer.borderColor = [Utils nnCardBorderColor].CGColor;
+        _blurView.effect = [UIBlurEffect effectWithStyle:(light ? UIBlurEffectStyleSystemThinMaterialLight : UIBlurEffectStyleSystemThinMaterialDark)];
+        _blurView.alpha = light ? 0.35f : 0.55f;
+        _sheenLayer.colors = light
+            ? @[(id)[UIColor colorWithWhite:1.0 alpha:0.45].CGColor, (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor]
+            : @[(id)[UIColor colorWithWhite:1.0 alpha:0.08].CGColor, (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+        self.layer.shadowColor = light
+            ? [UIColor colorWithRed:0.06 green:0.09 blue:0.16 alpha:1.0].CGColor
+            : [UIColor blackColor].CGColor;
+        self.layer.shadowOpacity = light ? 0.11f : 0.42f;
+        _hostLabel.textColor = [Utils nnPrimaryTextColor];
+        _subtitleLabel.textColor = [Utils nnSecondaryTextColor];
+        _hostSpinner.color = [Utils nnSecondaryTextColor];
+#endif
+    }
+    if (_host != nil) {
+        [self updateContentsForHost:_host];
+    }
+}
+
+- (instancetype)initBaseCardAsAdd:(BOOL)isAdd {
+    self = [super init];
+    if (!self) return nil;
+
+    _isAddCard = isAdd;
+    CGSize size = [self cardSizeForCurrentDevice];
+    self.frame = CGRectMake(0, 0, size.width, size.height);
+    self.bounds = CGRectMake(0, 0, size.width, size.height);
+    self.backgroundColor = [UIColor clearColor];
+
+    _cardView = [[UIView alloc] initWithFrame:self.bounds];
+    _cardView.userInteractionEnabled = NO;
+    _cardView.layer.cornerRadius = 24.0f;
+    _cardView.layer.cornerCurve = kCACornerCurveContinuous;
+    _cardView.clipsToBounds = YES;
+    [self addSubview:_cardView];
+
+    if (isAdd) {
+        _dashedBorderLayer = [CAShapeLayer layer];
+        _dashedBorderLayer.frame = _cardView.bounds;
+        _dashedBorderLayer.fillColor = [UIColor clearColor].CGColor;
+        _dashedBorderLayer.lineWidth = 1.25f;
+        _dashedBorderLayer.lineDashPattern = @[@6, @5];
+        _dashedBorderLayer.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(_cardView.bounds, 1.0, 1.0)
+                                                             cornerRadius:24.0f].CGPath;
+        [_cardView.layer addSublayer:_dashedBorderLayer];
+    } else {
+        _cardView.layer.borderWidth = 0.85f;
+
+        _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+        _blurView.frame = _cardView.bounds;
+        [_cardView addSubview:_blurView];
+
+        _sheenLayer = [CAGradientLayer layer];
+        _sheenLayer.frame = _cardView.bounds;
+        _sheenLayer.startPoint = CGPointMake(0.5, 0.0);
+        _sheenLayer.endPoint = CGPointMake(0.5, 0.45);
+        [_cardView.layer addSublayer:_sheenLayer];
+
+        self.layer.shadowOffset = CGSizeMake(0, 14);
+        self.layer.shadowRadius = 24.0f;
+        self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:24.0f].CGPath;
+    }
 
     [self addTarget:self action:@selector(hostButtonSelected:) forControlEvents:UIControlEventTouchDown];
     [self addTarget:self action:@selector(hostButtonDeselected:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
-    
-    _hostLabel = [[UILabel alloc] init];
-    _hostLabel.textColor = [UIColor whiteColor];
-    
-    _hostOverlay = [[UIImageView alloc] initWithFrame:CGRectMake(self.frame.size.width / 3, _hostIcon.frame.size.height / 4, _hostIcon.frame.size.width / 3, self.frame.size.height / 3)];
-    _hostSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
-    _hostSpinner.color = [UIColor whiteColor];
-    [_hostSpinner setFrame:_hostOverlay.frame];
-    _hostSpinner.userInteractionEnabled = NO;
-    _hostSpinner.hidesWhenStopped = YES;
 
-    [self addSubview:_hostLabel];
-    [self addSubview:_hostIcon];
-    
-#if TARGET_OS_TV
-    _hostIcon.clipsToBounds = NO;
-    _hostIcon.adjustsImageWhenAncestorFocused = YES;
-    _hostIcon.masksFocusEffectToContents = YES;
-    
-    _hostOverlay.masksFocusEffectToContents = YES;
-    _hostOverlay.adjustsImageWhenAncestorFocused = NO;
-    
-    [_hostIcon.overlayContentView addSubview:_hostOverlay];
-    [_hostIcon.overlayContentView addSubview:_hostSpinner];
-#else
-    [self addSubview:_hostOverlay];
-    [self addSubview:_hostSpinner];
-    
-    // Allow the button style to change when moused over
+#if !TARGET_OS_TV
     self.pointerInteractionEnabled = YES;
+    self.focusEffect = [UIFocusHaloEffect effectWithRoundedRect:CGRectInset(self.bounds, -6.0, -6.0)
+                                                  cornerRadius:28.0
+                                                         curve:kCACornerCurveContinuous];
+    [self registerForTraitChanges:@[[UITraitUserInterfaceStyle class]] withAction:@selector(applyThemeStyling)];
 #endif
-    
+
     return self;
 }
 
-- (void) hostButtonSelected:(id)sender {
-    _hostIcon.layer.opacity = 0.5f;
-    _hostSpinner.layer.opacity = 0.5f;
-    _hostOverlay.layer.opacity = 0.5f;
-}
-- (void) hostButtonDeselected:(id)sender {
-    _hostIcon.layer.opacity = 1.0f;
-    _hostSpinner.layer.opacity = 1.0f;
-    _hostOverlay.layer.opacity = 1.0f;
+- (void)hostButtonSelected:(id)sender {
+    [UIView animateWithDuration:0.12 animations:^{
+        self->_cardView.transform = CGAffineTransformMakeScale(0.97f, 0.97f);
+        self->_cardView.alpha = 0.86f;
+    }];
 }
 
-- (id) initForAddWithCallback:(id<HostCallback>)callback {
-    self = [self init];
+- (void)hostButtonDeselected:(id)sender {
+    [UIView animateWithDuration:0.18 animations:^{
+        self->_cardView.transform = CGAffineTransformIdentity;
+        self->_cardView.alpha = 1.0f;
+    }];
+}
+
+- (id)initForAddWithCallback:(id<HostCallback>)callback {
+    self = [self initBaseCardAsAdd:YES];
+    if (!self) return nil;
     _callback = callback;
-    
+
     [self addTarget:self action:@selector(addClicked) forControlEvents:UIControlEventPrimaryActionTriggered];
-    
-    [_hostLabel setText:@"手动添加主机"];
-    [_hostLabel sizeToFit];
-    
-    [_hostOverlay setImage:[UIImage imageNamed:@"AddOverlayIcon"]];
-    
-    [self updateBounds];
-        
+
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+
+    _deviceIconView = [[UIImageView alloc] initWithFrame:CGRectMake((w - 44) / 2.0f, h * 0.37f - 22.0f, 44, 44)];
+    _deviceIconView.contentMode = UIViewContentModeScaleAspectFit;
+#if !TARGET_OS_TV
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:30 weight:UIImageSymbolWeightLight];
+    UIImage *plusSym = [UIImage systemImageNamed:@"macwindow.badge.plus" withConfiguration:cfg]
+                    ?: [UIImage systemImageNamed:@"plus.circle" withConfiguration:cfg];
+    _deviceIconView.image = [plusSym imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+#else
+    _deviceIconView.image = [UIImage imageNamed:@"AddOverlayIcon"];
+#endif
+    [_cardView addSubview:_deviceIconView];
+
+    _hostLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, CGRectGetMaxY(_deviceIconView.frame) + 14, w - 32, 24)];
+    _hostLabel.text = @"+ 手动添加主机";
+    _hostLabel.textAlignment = NSTextAlignmentCenter;
+    _hostLabel.font = [UIFont systemFontOfSize:15.0f weight:UIFontWeightMedium];
+    [_cardView addSubview:_hostLabel];
+
+    [self applyThemeStyling];
     return self;
 }
 
-- (id) initWithComputer:(TemporaryHost*)host andCallback:(id<HostCallback>)callback {
-    self = [self init];
+- (id)initWithComputer:(TemporaryHost*)host andCallback:(id<HostCallback>)callback {
+    self = [self initBaseCardAsAdd:NO];
+    if (!self) return nil;
     _host = host;
     _callback = callback;
-    
-    // Use UIContextMenuInteraction on iOS and a standard UILongPressGestureRecognizer
-    // on tvOS.
+
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    BOOL isPad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
+
+    _statusDot = [[UIView alloc] initWithFrame:CGRectMake(w - 72, 20, 8, 8)];
+    _statusDot.layer.cornerRadius = 4.0f;
+    [_cardView addSubview:_statusDot];
+
+    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 60, 15, 44, 18)];
+    _statusLabel.font = [UIFont systemFontOfSize:12.0f weight:UIFontWeightMedium];
+    _statusLabel.textAlignment = NSTextAlignmentLeft;
+    [_cardView addSubview:_statusLabel];
+
+    _hostSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    _hostSpinner.center = CGPointMake(w - 28, 24);
+    _hostSpinner.hidesWhenStopped = YES;
+    [_cardView addSubview:_hostSpinner];
+
+    CGFloat iconSize = isPad ? 96.0f : 72.0f;
+    CGFloat iconY = isPad ? 42.0f : 32.0f;
+    _deviceIconView = [[UIImageView alloc] initWithFrame:CGRectMake((w - iconSize) / 2.0f, iconY, iconSize, iconSize)];
+    _deviceIconView.contentMode = UIViewContentModeScaleAspectFit;
+    _deviceIconView.image = [self hardwareIconImage];
+    [_cardView addSubview:_deviceIconView];
+
+    CGFloat titleY = CGRectGetMaxY(_deviceIconView.frame) + (isPad ? 10.0f : 6.0f);
+    _hostLabel = [[UILabel alloc] initWithFrame:CGRectMake(18, titleY, w - 36, 26)];
+    _hostLabel.font = [UIFont systemFontOfSize:(isPad ? 20.0f : 17.0f) weight:UIFontWeightSemibold];
+    _hostLabel.textAlignment = NSTextAlignmentCenter;
+    _hostLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_cardView addSubview:_hostLabel];
+
+    _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, CGRectGetMaxY(_hostLabel.frame) + 5, w - 32, 18)];
+    _subtitleLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0f weight:UIFontWeightRegular];
+    _subtitleLabel.textAlignment = NSTextAlignmentCenter;
+    _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [_cardView addSubview:_subtitleLabel];
+
+    CGFloat ctaHeight = isPad ? 42.0f : 36.0f;
+    CGFloat ctaMargin = isPad ? 22.0f : 18.0f;
+    _ctaPill = [[UIView alloc] initWithFrame:CGRectMake(ctaMargin, h - ctaHeight - (isPad ? 22.0f : 16.0f), w - ctaMargin * 2, ctaHeight)];
+    _ctaPill.layer.cornerRadius = ctaHeight / 2.0f;
+    _ctaPill.layer.cornerCurve = kCACornerCurveContinuous;
+    [_cardView addSubview:_ctaPill];
+
+    _ctaLabel = [[UILabel alloc] initWithFrame:_ctaPill.bounds];
+    _ctaLabel.font = [UIFont systemFontOfSize:(isPad ? 15.0f : 14.0f) weight:UIFontWeightSemibold];
+    _ctaLabel.textAlignment = NSTextAlignmentCenter;
+    [_ctaPill addSubview:_ctaLabel];
+
 #if !TARGET_OS_TV
     UIContextMenuInteraction* rightClickInteraction = [[UIContextMenuInteraction alloc] initWithDelegate:self];
     [self addInteraction:rightClickInteraction];
@@ -125,89 +271,109 @@ static const int LABEL_DY = 20;
     UILongPressGestureRecognizer* longPressRecognizer = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(hostLongClicked:)];
     [self addGestureRecognizer:longPressRecognizer];
 #endif
-    
-    [self addTarget:self action:@selector(hostClicked) forControlEvents:UIControlEventPrimaryActionTriggered];
-    
-    [self updateContentsForHost:host];
 
+    [self addTarget:self action:@selector(hostClicked) forControlEvents:UIControlEventPrimaryActionTriggered];
+
+    [self applyThemeStyling];
     return self;
 }
 
 - (void)didMoveToSuperview {
-    // Start our update loop when we are added to our cell
     if (self.superview != nil && _host != nil) {
+        [self applyThemeStyling];
         [self updateLoop];
     }
 }
 
-- (void) updateBounds {
-    float x = FLT_MAX;
-    float y = FLT_MAX;
-    float width = 0;
-    float height;
-    
-    float iconX = _hostIcon.frame.origin.x + _hostIcon.frame.size.width / 2;
-    _hostLabel.center = CGPointMake(iconX, _hostIcon.frame.origin.y + _hostIcon.frame.size.height + LABEL_DY);
-    
-    x = MIN(x, _hostIcon.frame.origin.x);
-    x = MIN(x, _hostLabel.frame.origin.x);
-    
-    y = MIN(y, _hostIcon.frame.origin.y);
-    y = MIN(y, _hostLabel.frame.origin.y);
-
-    width = MAX(width, _hostIcon.frame.size.width);
-    width = MAX(width, _hostLabel.frame.size.width);
-    
-    height = _hostIcon.frame.size.height +
-        _hostLabel.frame.size.height +
-        LABEL_DY / 2;
-    
-    self.bounds = CGRectMake(x - ITEM_PADDING, y - ITEM_PADDING, width + 2 * ITEM_PADDING, height + 2 * ITEM_PADDING);
-#if !TARGET_OS_TV
-    self.focusEffect = [UIFocusHaloEffect effectWithRoundedRect:CGRectInset(self.bounds, -8.0, -8.0)
-                                                  cornerRadius:16.0
-                                                         curve:kCACornerCurveContinuous];
-#endif
+- (NSString *)formattedAddressSubtitleForHost:(TemporaryHost *)host {
+    NSString *addr = host.activeAddress ?: host.localAddress ?: host.address ?: host.externalAddress;
+    if (addr.length == 0) {
+        return @"长按可管理主机";
+    }
+    if ([addr hasPrefix:@"100."]) {
+        return [NSString stringWithFormat:@"Tailscale · %@", addr];
+    }
+    if ([addr hasPrefix:@"10."] || [addr hasPrefix:@"192.168."] || [addr hasPrefix:@"172."]) {
+        return [NSString stringWithFormat:@"局域网直连 · %@", addr];
+    }
+    return addr;
 }
 
-- (void) updateContentsForHost:(TemporaryHost*)host {
+- (void)updateContentsForHost:(TemporaryHost*)host {
     _hostLabel.text = _host.name;
-    [_hostLabel sizeToFit];
-    
+    _subtitleLabel.text = [self formattedAddressSubtitleForHost:host];
+
+    CGFloat w = self.bounds.size.width;
+    BOOL light = [self isLightAppearance];
+#if !TARGET_OS_TV
+    UIColor *appleBlue = [Utils nnAccentBlueColor];
+#else
+    UIColor *appleBlue = [UIColor colorWithRed:0.04 green:0.52 blue:1.0 alpha:1.0];
+#endif
+    UIColor *onlineGreen = light
+        ? [UIColor colorWithRed:0.15 green:0.68 blue:0.28 alpha:1.0]
+        : [UIColor colorWithRed:0.19 green:0.82 blue:0.35 alpha:1.0];
+    UIColor *amber = [UIColor colorWithRed:0.95 green:0.58 blue:0.05 alpha:1.0];
+    UIColor *mutedPillBg = light ? [UIColor colorWithWhite:0.0 alpha:0.06] : [UIColor colorWithWhite:1.0 alpha:0.10];
+    UIColor *mutedText = light ? [UIColor colorWithWhite:0.0 alpha:0.48] : [UIColor colorWithWhite:1.0 alpha:0.50];
+
     if (host.state == StateOnline) {
         [_hostSpinner stopAnimating];
+        _statusDot.hidden = NO;
+        _statusLabel.hidden = NO;
 
         if (host.pairState == PairStateUnpaired) {
-            [_hostOverlay setImage:[UIImage imageNamed:@"LockedOverlayIcon"]];
+            _statusDot.backgroundColor = amber;
+            _statusLabel.text = @"待配对";
+            _statusLabel.textColor = amber;
+            _ctaPill.backgroundColor = light ? [UIColor colorWithWhite:0.0 alpha:0.08] : [UIColor colorWithWhite:1.0 alpha:0.15];
+            _ctaLabel.text = @"配对主机";
+            _ctaLabel.textColor = light ? [UIColor blackColor] : [UIColor whiteColor];
+        } else {
+            _statusDot.backgroundColor = onlineGreen;
+            _statusLabel.text = @"在线";
+            _statusLabel.textColor = onlineGreen;
+            _ctaPill.backgroundColor = appleBlue;
+            _ctaLabel.text = @"进入远程";
+            _ctaLabel.textColor = [UIColor whiteColor];
         }
-        else {
-            [_hostOverlay setImage:nil];
-        }
-    }
-    else if (host.state == StateOffline) {
+        _deviceIconView.alpha = 1.0f;
+    } else if (host.state == StateOffline) {
         [_hostSpinner stopAnimating];
-        [_hostOverlay setImage:[UIImage imageNamed:@"ErrorOverlayIcon"]];
-    }
-    else {
+        _statusDot.hidden = NO;
+        _statusLabel.hidden = NO;
+        _statusDot.backgroundColor = [UIColor colorWithWhite:0.55 alpha:1.0];
+        _statusLabel.text = @"离线";
+        _statusLabel.textColor = mutedText;
+        _ctaPill.backgroundColor = mutedPillBg;
+        _ctaLabel.text = @"主机离线";
+        _ctaLabel.textColor = mutedText;
+        _deviceIconView.alpha = 0.45f;
+    } else {
         [_hostSpinner startAnimating];
+        _statusDot.hidden = YES;
+        _statusLabel.hidden = YES;
+        _ctaPill.backgroundColor = mutedPillBg;
+        _ctaLabel.text = @"正在检测...";
+        _ctaLabel.textColor = mutedText;
+        _deviceIconView.alpha = 0.75f;
     }
-    
-    [self updateBounds];
+
+    [_statusLabel sizeToFit];
+    CGFloat labelW = _statusLabel.frame.size.width;
+    _statusLabel.frame = CGRectMake(w - 20 - labelW, 17, labelW, 16);
+    _statusDot.frame = CGRectMake(CGRectGetMinX(_statusLabel.frame) - 13, 21, 8, 8);
 }
 
-- (void) updateLoop {
-    // Stop immediately if the view has been detached
+- (void)updateLoop {
     if (self.superview == nil) {
         return;
     }
-    
     [self updateContentsForHost:_host];
-    
-    // Queue the next refresh cycle
     [self performSelector:@selector(updateLoop) withObject:self afterDelay:REFRESH_CYCLE];
 }
 
-- (void) hostLongClicked:(UILongPressGestureRecognizer*)gesture {
+- (void)hostLongClicked:(UILongPressGestureRecognizer*)gesture {
     if (gesture.state == UIGestureRecognizerStateBegan) {
         [_callback hostLongClicked:_host view:self];
     }
@@ -216,21 +382,17 @@ static const int LABEL_DY = 20;
 #if !TARGET_OS_TV
 - (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction
                         configurationForMenuAtLocation:(CGPoint)location {
-    // We don't want to trigger the primary action at this point, so cancel
-    // tracking touch on this view now. This will also have the (intended)
-    // effect of removing the touch highlight on this view.
     [self cancelTrackingWithEvent:nil];
-    
     [_callback hostLongClicked:_host view:self];
     return nil;
 }
 #endif
 
-- (void) hostClicked {
+- (void)hostClicked {
     [_callback hostClicked:_host view:self];
 }
 
-- (void) addClicked {
+- (void)addClicked {
     [_callback addHostClicked];
 }
 

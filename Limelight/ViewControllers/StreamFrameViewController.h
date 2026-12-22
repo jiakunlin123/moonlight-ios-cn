@@ -9,6 +9,7 @@
 #import "Connection.h"
 #import "StreamConfiguration.h"
 #import "StreamView.h"
+#import "TemporaryHost.h"
 
 #import <UIKit/UIKit.h>
 
@@ -20,6 +21,7 @@
 @interface StreamFrameViewController : UIViewController <ConnectionCallbacks, ControllerSupportDelegate, UserInteractionDelegate, UIScrollViewDelegate>
 #endif
 @property (nonatomic) StreamConfiguration* streamConfig;
+@property (nonatomic) TemporaryHost* activeHost;
 
 -(void)updatePreferredDisplayMode:(BOOL)streamActive;
 

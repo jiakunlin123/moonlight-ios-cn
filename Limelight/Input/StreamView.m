@@ -16,6 +16,342 @@
 #import "RelativeTouchHandler.h"
 #import "AbsoluteTouchHandler.h"
 #import "KeyboardInputField.h"
+#import "Utils.h"
+
+#if !TARGET_OS_TV
+@interface NNFloatingMacKeyboardView : UIView
+@property (nonatomic, copy) void (^onClose)(void);
+@property (nonatomic, copy) void (^onSwitchToSystemKeyboard)(void);
+@property (nonatomic, copy) void (^onScaleChanged)(float newScale);
+- (void)applyScale:(float)scale withinBounds:(CGRect)bounds;
+- (void)releaseAllModifiers;
+- (void)refreshTheme;
+@end
+
+@implementation NNFloatingMacKeyboardView {
+    UIVisualEffectView *_blurView;
+    UIView *_headerBar;
+    UILabel *_titleLabel;
+    UILabel *_scaleLabel;
+    NSMutableSet<NSNumber *> *_heldModifiers;
+    NSMutableArray<UIButton *> *_modifierButtons;
+    NSMutableArray<UIButton *> *_normalButtons;
+    float _currentScale;
+    CGPoint _dragStartCenter;
+}
+
+static const CGFloat kBaseKbWidth = 792.0f;
+static const CGFloat kBaseKbHeight = 264.0f;
+
+- (instancetype)init {
+    self = [super initWithFrame:CGRectMake(0, 0, kBaseKbWidth, kBaseKbHeight)];
+    if (!self) return nil;
+
+    _heldModifiers = [NSMutableSet set];
+    _modifierButtons = [NSMutableArray array];
+    _normalButtons = [NSMutableArray array];
+    _currentScale = [Utils floatingKeyboardScale];
+
+    self.layer.cornerRadius = 18.0f;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.clipsToBounds = YES;
+    self.layer.borderWidth = 0.8f;
+
+    _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    _blurView.frame = self.bounds;
+    _blurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self addSubview:_blurView];
+
+    // Header bar (draggable)
+    _headerBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kBaseKbWidth, 34)];
+    [self addSubview:_headerBar];
+
+    UIPanGestureRecognizer *dragPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleHeaderDrag:)];
+    [_headerBar addGestureRecognizer:dragPan];
+
+    UIView *grip = [[UIView alloc] initWithFrame:CGRectMake(14, 15, 28, 4)];
+    grip.layer.cornerRadius = 2.0f;
+    grip.backgroundColor = [UIColor colorWithWhite:0.55 alpha:0.6];
+    [_headerBar addSubview:grip];
+
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(50, 7, 150, 20)];
+    _titleLabel.text = @"Mac 悬浮全键盘";
+    _titleLabel.font = [UIFont systemFontOfSize:12.5f weight:UIFontWeightSemibold];
+    [_headerBar addSubview:_titleLabel];
+
+    // Scale controls + Switch to system keyboard + Close
+    UIButton *minusBtn = [self createHeaderPill:@"A-" frame:CGRectMake(kBaseKbWidth - 284, 5, 34, 24) action:@selector(decreaseScale)];
+    [_headerBar addSubview:minusBtn];
+
+    _scaleLabel = [[UILabel alloc] initWithFrame:CGRectMake(kBaseKbWidth - 248, 7, 44, 20)];
+    _scaleLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5f weight:UIFontWeightMedium];
+    _scaleLabel.textAlignment = NSTextAlignmentCenter;
+    [_headerBar addSubview:_scaleLabel];
+
+    UIButton *plusBtn = [self createHeaderPill:@"A+" frame:CGRectMake(kBaseKbWidth - 202, 5, 34, 24) action:@selector(increaseScale)];
+    [_headerBar addSubview:plusBtn];
+
+    UIButton *switchBtn = [self createHeaderPill:@"系统键盘" frame:CGRectMake(kBaseKbWidth - 158, 5, 76, 24) action:@selector(switchToSystemTapped)];
+    [_headerBar addSubview:switchBtn];
+
+    UIButton *closeBtn = [self createHeaderPill:@"收起" frame:CGRectMake(kBaseKbWidth - 74, 5, 62, 24) action:@selector(closeTapped)];
+    [_headerBar addSubview:closeBtn];
+
+    [self buildKeys];
+    [self refreshTheme];
+    return self;
+}
+
+- (UIButton *)createHeaderPill:(NSString *)title frame:(CGRect)frame action:(SEL)action {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame = frame;
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:11.5f weight:UIFontWeightMedium];
+    b.layer.cornerRadius = 6.0f;
+    b.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.20];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)buildKeys {
+    CGFloat pad = 8.0f;
+    CGFloat gap = 4.0f;
+    CGFloat rowY = 38.0f;
+    CGFloat rowH = 40.0f;
+    CGFloat unit = 38.0f; // 1u width; 14.5u = ~605pt for main area
+
+    // Main macOS keyboard (5 rows)
+    NSArray<NSArray<NSDictionary *> *> *mainRows = @[
+        @[
+            @{@"t":@"Esc",@"c":@(0x1B),@"w":@(1.1)}, @{@"t":@"1",@"c":@(0x31),@"w":@(1.0)}, @{@"t":@"2",@"c":@(0x32),@"w":@(1.0)},
+            @{@"t":@"3",@"c":@(0x33),@"w":@(1.0)}, @{@"t":@"4",@"c":@(0x34),@"w":@(1.0)}, @{@"t":@"5",@"c":@(0x35),@"w":@(1.0)},
+            @{@"t":@"6",@"c":@(0x36),@"w":@(1.0)}, @{@"t":@"7",@"c":@(0x37),@"w":@(1.0)}, @{@"t":@"8",@"c":@(0x38),@"w":@(1.0)},
+            @{@"t":@"9",@"c":@(0x39),@"w":@(1.0)}, @{@"t":@"0",@"c":@(0x30),@"w":@(1.0)}, @{@"t":@"-",@"c":@(0xBD),@"w":@(1.0)},
+            @{@"t":@"=",@"c":@(0xBB),@"w":@(1.0)}, @{@"t":@"⌫",@"c":@(0x08),@"w":@(1.4)}
+        ],
+        @[
+            @{@"t":@"Tab",@"c":@(0x09),@"w":@(1.4)}, @{@"t":@"Q",@"c":@(0x51),@"w":@(1.0)}, @{@"t":@"W",@"c":@(0x57),@"w":@(1.0)},
+            @{@"t":@"E",@"c":@(0x45),@"w":@(1.0)}, @{@"t":@"R",@"c":@(0x52),@"w":@(1.0)}, @{@"t":@"T",@"c":@(0x54),@"w":@(1.0)},
+            @{@"t":@"Y",@"c":@(0x59),@"w":@(1.0)}, @{@"t":@"U",@"c":@(0x55),@"w":@(1.0)}, @{@"t":@"I",@"c":@(0x49),@"w":@(1.0)},
+            @{@"t":@"O",@"c":@(0x4F),@"w":@(1.0)}, @{@"t":@"P",@"c":@(0x50),@"w":@(1.0)}, @{@"t":@"[",@"c":@(0xDB),@"w":@(1.0)},
+            @{@"t":@"]",@"c":@(0xDD),@"w":@(1.0)}, @{@"t":@"\\",@"c":@(0xDC),@"w":@(1.1)}
+        ],
+        @[
+            @{@"t":@"中/英",@"c":@(0x14),@"w":@(1.6)}, @{@"t":@"A",@"c":@(0x41),@"w":@(1.0)}, @{@"t":@"S",@"c":@(0x53),@"w":@(1.0)},
+            @{@"t":@"D",@"c":@(0x44),@"w":@(1.0)}, @{@"t":@"F",@"c":@(0x46),@"w":@(1.0)}, @{@"t":@"G",@"c":@(0x47),@"w":@(1.0)},
+            @{@"t":@"H",@"c":@(0x48),@"w":@(1.0)}, @{@"t":@"J",@"c":@(0x4A),@"w":@(1.0)}, @{@"t":@"K",@"c":@(0x4B),@"w":@(1.0)},
+            @{@"t":@"L",@"c":@(0x4C),@"w":@(1.0)}, @{@"t":@";",@"c":@(0xBA),@"w":@(1.0)}, @{@"t":@"'",@"c":@(0xDE),@"w":@(1.0)},
+            @{@"t":@"Return",@"c":@(0x0D),@"w":@(1.9)}
+        ],
+        @[
+            @{@"t":@"⇧",@"c":@(0xA0),@"w":@(2.0),@"m":@YES}, @{@"t":@"Z",@"c":@(0x5A),@"w":@(1.0)}, @{@"t":@"X",@"c":@(0x58),@"w":@(1.0)},
+            @{@"t":@"C",@"c":@(0x43),@"w":@(1.0)}, @{@"t":@"V",@"c":@(0x56),@"w":@(1.0)}, @{@"t":@"B",@"c":@(0x42),@"w":@(1.0)},
+            @{@"t":@"N",@"c":@(0x4E),@"w":@(1.0)}, @{@"t":@"M",@"c":@(0x4D),@"w":@(1.0)}, @{@"t":@",",@"c":@(0xBC),@"w":@(1.0)},
+            @{@"t":@".",@"c":@(0xBE),@"w":@(1.0)}, @{@"t":@"/",@"c":@(0xBF),@"w":@(1.0)}, @{@"t":@"↑",@"c":@(0x26),@"w":@(1.0)},
+            @{@"t":@"Del",@"c":@(0x2E),@"w":@(1.5)}
+        ],
+        @[
+            @{@"t":@"⌃",@"c":@(0xA2),@"w":@(1.2),@"m":@YES}, @{@"t":@"⌥",@"c":@(0xA4),@"w":@(1.2),@"m":@YES},
+            @{@"t":@"⌘",@"c":@(0x5B),@"w":@(1.5),@"m":@YES}, @{@"t":@"Space",@"c":@(0x20),@"w":@(5.6)},
+            @{@"t":@"⌘",@"c":@(0x5B),@"w":@(1.4),@"m":@YES}, @{@"t":@"←",@"c":@(0x25),@"w":@(1.2)},
+            @{@"t":@"↓",@"c":@(0x28),@"w":@(1.2)}, @{@"t":@"→",@"c":@(0x27),@"w":@(1.2)}
+        ]
+    ];
+
+    for (NSInteger r = 0; r < mainRows.count; r++) {
+        NSArray<NSDictionary *> *row = mainRows[r];
+        CGFloat x = pad;
+        CGFloat y = rowY + r * (rowH + gap);
+        for (NSDictionary *k in row) {
+            CGFloat w = [k[@"w"] floatValue] * unit + ([k[@"w"] floatValue] > 1.0f ? ([k[@"w"] floatValue] - 1.0f) * gap : 0);
+            BOOL isMod = [k[@"m"] boolValue];
+            UIButton *btn = [self createKeyButtonWithTitle:k[@"t"] keyCode:[k[@"c"] integerValue] isModifier:isMod frame:CGRectMake(x, y, w, rowH)];
+            [self addSubview:btn];
+            x += w + gap;
+        }
+    }
+
+    // Right side independent Numpad (4 columns x 5 rows)
+    CGFloat numpadX = 620.0f;
+    CGFloat npW = 38.0f;
+    NSArray<NSArray<NSDictionary *> *> *numRows = @[
+        @[@{@"t":@"~",@"c":@(0xC0)}, @{@"t":@"/",@"c":@(0x6F)}, @{@"t":@"*",@"c":@(0x6A)}, @{@"t":@"-",@"c":@(0x6D)}],
+        @[@{@"t":@"7",@"c":@(0x67)}, @{@"t":@"8",@"c":@(0x68)}, @{@"t":@"9",@"c":@(0x69)}, @{@"t":@"+",@"c":@(0x6B)}],
+        @[@{@"t":@"4",@"c":@(0x64)}, @{@"t":@"5",@"c":@(0x65)}, @{@"t":@"6",@"c":@(0x66)}, @{@"t":@"⌫",@"c":@(0x08)}],
+        @[@{@"t":@"1",@"c":@(0x61)}, @{@"t":@"2",@"c":@(0x62)}, @{@"t":@"3",@"c":@(0x63)}, @{@"t":@"↵",@"c":@(0x0D)}],
+        @[@{@"t":@"0",@"c":@(0x60),@"w":@(2)}, @{@"t":@".",@"c":@(0x6E)}, @{@"t":@"↵",@"c":@(0x0D)}]
+    ];
+
+    // Subtle divider between main keyboard and numpad
+    UIView *div = [[UIView alloc] initWithFrame:CGRectMake(numpadX - 6.0f, rowY + 4, 1.0f, 5 * rowH + 4 * gap - 8)];
+    div.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.25];
+    [self addSubview:div];
+
+    for (NSInteger r = 0; r < numRows.count; r++) {
+        NSArray<NSDictionary *> *row = numRows[r];
+        CGFloat x = numpadX;
+        CGFloat y = rowY + r * (rowH + gap);
+        for (NSDictionary *k in row) {
+            NSInteger span = k[@"w"] ? [k[@"w"] integerValue] : 1;
+            CGFloat w = span * npW + (span - 1) * gap;
+            UIButton *btn = [self createKeyButtonWithTitle:k[@"t"] keyCode:[k[@"c"] integerValue] isModifier:NO frame:CGRectMake(x, y, w, rowH)];
+            [self addSubview:btn];
+            x += w + gap;
+        }
+    }
+}
+
+- (UIButton *)createKeyButtonWithTitle:(NSString *)title keyCode:(NSInteger)code isModifier:(BOOL)isModifier frame:(CGRect)frame {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    btn.frame = frame;
+    [btn setTitle:title forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont systemFontOfSize:(title.length > 2 ? 11.5f : 14.0f) weight:UIFontWeightMedium];
+    btn.layer.cornerRadius = 7.0f;
+    btn.layer.cornerCurve = kCACornerCurveContinuous;
+    btn.layer.borderWidth = 0.5f;
+    btn.tag = code;
+    objc_setAssociatedObject(btn, "isMod", @(isModifier), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if (isModifier) {
+        [btn addTarget:self action:@selector(modifierKeyTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [_modifierButtons addObject:btn];
+    } else {
+        [btn addTarget:self action:@selector(normalKeyDown:) forControlEvents:UIControlEventTouchDown];
+        [btn addTarget:self action:@selector(normalKeyUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        [_normalButtons addObject:btn];
+    }
+    return btn;
+}
+
+- (char)currentModifierFlags {
+    char flags = 0;
+    for (NSNumber *n in _heldModifiers) {
+        short c = [n shortValue];
+        if (c == 0x5B) flags |= MODIFIER_META;
+        else if (c == 0xA2) flags |= MODIFIER_CTRL;
+        else if (c == 0xA4) flags |= MODIFIER_ALT;
+        else if (c == 0xA0) flags |= MODIFIER_SHIFT;
+    }
+    return flags;
+}
+
+- (void)modifierKeyTapped:(UIButton *)sender {
+    short code = (short)sender.tag;
+    NSNumber *keyObj = @(code);
+    BOOL nowOn = ![_heldModifiers containsObject:keyObj];
+    if (nowOn) {
+        [_heldModifiers addObject:keyObj];
+        LiSendKeyboardEvent(code, KEY_ACTION_DOWN, [self currentModifierFlags]);
+    } else {
+        [_heldModifiers removeObject:keyObj];
+        LiSendKeyboardEvent(code, KEY_ACTION_UP, [self currentModifierFlags]);
+    }
+    [self refreshTheme];
+}
+
+- (void)normalKeyDown:(UIButton *)sender {
+    sender.alpha = 0.6f;
+    short code = (short)sender.tag;
+    char mods = [self currentModifierFlags];
+    LiSendKeyboardEvent(code, KEY_ACTION_DOWN, mods);
+}
+
+- (void)normalKeyUp:(UIButton *)sender {
+    sender.alpha = 1.0f;
+    short code = (short)sender.tag;
+    char mods = [self currentModifierFlags];
+    LiSendKeyboardEvent(code, KEY_ACTION_UP, mods);
+}
+
+- (void)releaseAllModifiers {
+    for (NSNumber *n in [_heldModifiers copy]) {
+        LiSendKeyboardEvent([n shortValue], KEY_ACTION_UP, 0);
+    }
+    [_heldModifiers removeAllObjects];
+    [self refreshTheme];
+}
+
+- (void)refreshTheme {
+    BOOL light = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
+    _blurView.effect = [UIBlurEffect effectWithStyle:(light ? UIBlurEffectStyleSystemChromeMaterialLight : UIBlurEffectStyleSystemChromeMaterialDark)];
+    self.layer.borderColor = (light ? [UIColor colorWithWhite:0.0 alpha:0.14] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
+    _titleLabel.textColor = [Utils nnPrimaryTextColor];
+    _scaleLabel.textColor = [Utils nnSecondaryTextColor];
+    _scaleLabel.text = [NSString stringWithFormat:@"%d%%", (int)roundf(_currentScale * 100.0f)];
+
+    UIColor *keyBg = light ? [UIColor colorWithWhite:1.0 alpha:0.88] : [UIColor colorWithWhite:0.18 alpha:0.92];
+    UIColor *keyBorder = light ? [UIColor colorWithWhite:0.0 alpha:0.10] : [UIColor colorWithWhite:1.0 alpha:0.12];
+    UIColor *keyText = [Utils nnPrimaryTextColor];
+    UIColor *activeBlue = [Utils nnAccentBlueColor];
+
+    for (UIButton *b in _normalButtons) {
+        b.backgroundColor = keyBg;
+        b.layer.borderColor = keyBorder.CGColor;
+        [b setTitleColor:keyText forState:UIControlStateNormal];
+    }
+    for (UIButton *b in _modifierButtons) {
+        BOOL on = [_heldModifiers containsObject:@(b.tag)];
+        b.backgroundColor = on ? activeBlue : keyBg;
+        b.layer.borderColor = on ? activeBlue.CGColor : keyBorder.CGColor;
+        [b setTitleColor:(on ? [UIColor whiteColor] : keyText) forState:UIControlStateNormal];
+    }
+}
+
+- (void)applyScale:(float)scale withinBounds:(CGRect)bounds {
+    float clamped = MAX(0.7f, MIN(1.3f, scale));
+    if (bounds.size.width > 0) {
+        float maxFit = (bounds.size.width - 16.0f) / kBaseKbWidth;
+        clamped = MIN(clamped, MAX(0.45f, maxFit));
+    }
+    _currentScale = clamped;
+    self.transform = CGAffineTransformMakeScale(clamped, clamped);
+    [self clampCenterWithinBounds:bounds];
+    _scaleLabel.text = [NSString stringWithFormat:@"%d%%", (int)roundf([Utils floatingKeyboardScale] * 100.0f)];
+}
+
+- (void)clampCenterWithinBounds:(CGRect)bounds {
+    if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
+    CGFloat halfW = (kBaseKbWidth * _currentScale) / 2.0f;
+    CGFloat halfH = (kBaseKbHeight * _currentScale) / 2.0f;
+    CGFloat cx = MAX(halfW + 8, MIN(bounds.size.width - halfW - 8, self.center.x));
+    CGFloat cy = MAX(halfH + 8, MIN(bounds.size.height - halfH - 8, self.center.y));
+    self.center = CGPointMake(cx, cy);
+}
+
+- (void)handleHeaderDrag:(UIPanGestureRecognizer *)pan {
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        _dragStartCenter = self.center;
+    } else if (pan.state == UIGestureRecognizerStateChanged) {
+        CGPoint t = [pan translationInView:self.superview];
+        self.center = CGPointMake(_dragStartCenter.x + t.x, _dragStartCenter.y + t.y);
+        [self clampCenterWithinBounds:self.superview.bounds];
+    }
+}
+
+- (void)decreaseScale {
+    float next = MAX(0.7f, roundf(([Utils floatingKeyboardScale] - 0.1f) * 10.0f) / 10.0f);
+    [Utils setFloatingKeyboardScale:next];
+    [self applyScale:next withinBounds:self.superview.bounds];
+    if (self.onScaleChanged) self.onScaleChanged(next);
+}
+
+- (void)increaseScale {
+    float next = MIN(1.3f, roundf(([Utils floatingKeyboardScale] + 0.1f) * 10.0f) / 10.0f);
+    [Utils setFloatingKeyboardScale:next];
+    [self applyScale:next withinBounds:self.superview.bounds];
+    if (self.onScaleChanged) self.onScaleChanged(next);
+}
+
+- (void)switchToSystemTapped {
+    if (self.onSwitchToSystemKeyboard) self.onSwitchToSystemKeyboard();
+}
+
+- (void)closeTapped {
+    if (self.onClose) self.onClose();
+}
+
+@end
+#endif
 
 @implementation StreamView {
     OnScreenControls* onScreenControls;
@@ -41,6 +377,10 @@
     BOOL hasUserInteracted;
 #if !TARGET_OS_TV
     NSInteger lastHingeStatus;
+    NNFloatingMacKeyboardView* floatingKeyboardView;
+    BOOL threeFingerActive;
+    BOOL threeFingerSwipeTriggered;
+    CGFloat threeFingerStartX;
 #endif
     
     NSDictionary<NSString *, NSNumber *> *dictCodes;
@@ -240,8 +580,126 @@
 
 #if !TARGET_OS_TV
     [onScreenControls updateLayout];
+    if (floatingKeyboardView != nil && !floatingKeyboardView.hidden) {
+        [floatingKeyboardView applyScale:[Utils floatingKeyboardScale] withinBounds:self.bounds];
+    }
 #endif
 }
+
+#if !TARGET_OS_TV
+- (void)setAbsoluteTouchModeEnabled:(BOOL)absolute {
+    if (absolute) {
+        self->touchHandler = [[AbsoluteTouchHandler alloc] initWithView:self];
+        [onScreenControls setLevel:OnScreenControlsLevelOff];
+    } else {
+        self->touchHandler = [[RelativeTouchHandler alloc] initWithView:self];
+    }
+}
+
+- (void)ensureFloatingKeyboardCreated {
+    if (floatingKeyboardView != nil) {
+        return;
+    }
+    floatingKeyboardView = [[NNFloatingMacKeyboardView alloc] init];
+    floatingKeyboardView.hidden = YES;
+    floatingKeyboardView.center = CGPointMake(self.bounds.size.width / 2.0f, self.bounds.size.height - 150.0f);
+    __weak typeof(self) weakSelf = self;
+    floatingKeyboardView.onClose = ^{
+        [weakSelf hideFloatingKeyboard];
+    };
+    floatingKeyboardView.onSwitchToSystemKeyboard = ^{
+        [Utils setKeyboardMode:0];
+        [weakSelf hideFloatingKeyboard];
+        [weakSelf openSystemKeyboard];
+    };
+    [self addSubview:floatingKeyboardView];
+    [floatingKeyboardView applyScale:[Utils floatingKeyboardScale] withinBounds:self.bounds];
+}
+
+- (void)openSystemKeyboard {
+    Log(LOG_D, @"Opening system keyboard");
+    keyInputField.delegate = self;
+    keyInputField.text = @"0";
+    keyInputField.inputAccessoryView = [self createMacKeyboardAccessoryBar];
+    [keyInputField becomeFirstResponder];
+    [keyInputField addTarget:self action:@selector(onKeyboardPressed:) forControlEvents:UIControlEventEditingChanged];
+    [keyInputField.undoManager disableUndoRegistration];
+    isInputingText = true;
+}
+
+- (void)closeSystemKeyboard {
+    Log(LOG_D, @"Closing system keyboard");
+    [keyInputField resignFirstResponder];
+    isInputingText = false;
+}
+
+- (void)showFloatingKeyboard {
+    [self closeSystemKeyboard];
+    [self ensureFloatingKeyboardCreated];
+    [floatingKeyboardView refreshTheme];
+    [floatingKeyboardView applyScale:[Utils floatingKeyboardScale] withinBounds:self.bounds];
+    floatingKeyboardView.hidden = NO;
+    [self bringSubviewToFront:floatingKeyboardView];
+}
+
+- (void)hideFloatingKeyboard {
+    if (floatingKeyboardView != nil) {
+        [floatingKeyboardView releaseAllModifiers];
+        floatingKeyboardView.hidden = YES;
+    }
+}
+
+- (void)toggleKeyboardVisibility {
+    if ([Utils keyboardMode] == 1) {
+        if (floatingKeyboardView != nil && !floatingKeyboardView.hidden) {
+            [self hideFloatingKeyboard];
+        } else {
+            [self showFloatingKeyboard];
+        }
+    } else {
+        if (isInputingText) {
+            [self closeSystemKeyboard];
+        } else {
+            [self hideFloatingKeyboard];
+            [self openSystemKeyboard];
+        }
+    }
+}
+
+- (void)applyKeyboardModeFromPreferences {
+    BOOL anyVisible = isInputingText || (floatingKeyboardView != nil && !floatingKeyboardView.hidden);
+    if (!anyVisible) {
+        return;
+    }
+    if ([Utils keyboardMode] == 1) {
+        [self showFloatingKeyboard];
+    } else {
+        [self hideFloatingKeyboard];
+        [self openSystemKeyboard];
+    }
+}
+
+- (void)updateFloatingKeyboardScale:(float)scale {
+    [Utils setFloatingKeyboardScale:scale];
+    if (floatingKeyboardView != nil) {
+        [floatingKeyboardView applyScale:scale withinBounds:self.bounds];
+    }
+}
+
+- (void)sendMacSpaceSwitchDirectionRight:(BOOL)goRight {
+    // macOS Spaces / Fullscreen App switch: Control + Right / Control + Left
+    short arrowKey = goRight ? 0x27 : 0x25;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        LiSendKeyboardEvent(0xA2, KEY_ACTION_DOWN, MODIFIER_CTRL);
+        usleep(25 * 1000);
+        LiSendKeyboardEvent(arrowKey, KEY_ACTION_DOWN, MODIFIER_CTRL);
+        usleep(45 * 1000);
+        LiSendKeyboardEvent(arrowKey, KEY_ACTION_UP, MODIFIER_CTRL);
+        usleep(25 * 1000);
+        LiSendKeyboardEvent(0xA2, KEY_ACTION_UP, 0);
+    });
+}
+#endif
 
 - (CGPoint) adjustCoordinatesForVideoArea:(CGPoint)point {
     // These are now relative to the StreamView, however we need to scale them
@@ -389,35 +847,30 @@
 #endif
     
     if (![onScreenControls handleTouchDownEvent:touches]) {
-        // We still inform the touch handler even if we're going trigger the
-        // keyboard activation gesture. This is important to ensure the touch
-        // handler has a consistent view of touch events to correctly suppress
-        // activation of one or two finger gestures when a three finger gesture
-        // is triggered.
         [touchHandler touchesBegan:touches withEvent:event];
         
         if ([[event allTouches] count] == 3) {
+#if !TARGET_OS_TV
+            threeFingerActive = YES;
+            threeFingerSwipeTriggered = NO;
+            CGFloat sumX = 0;
+            for (UITouch *t in [event allTouches]) {
+                sumX += [t locationInView:self].x;
+            }
+            threeFingerStartX = sumX / 3.0f;
+#else
             if (isInputingText) {
-                Log(LOG_D, @"Closing the keyboard");
                 [keyInputField resignFirstResponder];
                 isInputingText = false;
             } else {
-                Log(LOG_D, @"Opening the keyboard");
-                // Prepare the textbox used to capture keyboard events.
                 keyInputField.delegate = self;
                 keyInputField.text = @"0";
-#if !TARGET_OS_TV
-                // Compact macOS-style keyboard accessory bar (fixed 40pt height so buttons never bloat)
-                keyInputField.inputAccessoryView = [self createMacKeyboardAccessoryBar];
-#endif
                 [keyInputField becomeFirstResponder];
                 [keyInputField addTarget:self action:@selector(onKeyboardPressed:) forControlEvents:UIControlEventEditingChanged];
-                
-                // Undo causes issues for our state management, so turn it off
                 [keyInputField.undoManager disableUndoRegistration];
-                
                 isInputingText = true;
             }
+#endif
         }
     }
 }
@@ -670,6 +1123,21 @@
 #endif
     
     hasUserInteracted = YES;
+
+#if !TARGET_OS_TV
+    if (threeFingerActive && !threeFingerSwipeTriggered && [[event allTouches] count] == 3) {
+        CGFloat sumX = 0;
+        for (UITouch *t in [event allTouches]) {
+            sumX += [t locationInView:self].x;
+        }
+        CGFloat dx = (sumX / 3.0f) - threeFingerStartX;
+        if (fabs(dx) >= 55.0f) {
+            threeFingerSwipeTriggered = YES;
+            // Natural direction: swipe left -> next fullscreen space (Ctrl+Right); swipe right -> previous (Ctrl+Left)
+            [self sendMacSpaceSwitchDirectionRight:(dx < 0)];
+        }
+    }
+#endif
     
     if (![onScreenControls handleTouchMovedEvent:touches]) {
         [touchHandler touchesMoved:touches withEvent:event];
@@ -735,9 +1203,24 @@
     if (![onScreenControls handleTouchUpEvent:touches]) {
         [touchHandler touchesEnded:touches withEvent:event];
     }
+
+#if !TARGET_OS_TV
+    if (threeFingerActive && [[event allTouches] count] == [touches count]) {
+        BOOL wasSwipe = threeFingerSwipeTriggered;
+        threeFingerActive = NO;
+        threeFingerSwipeTriggered = NO;
+        if (!wasSwipe) {
+            [self toggleKeyboardVisibility];
+        }
+    }
+#endif
 }
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    threeFingerActive = NO;
+    threeFingerSwipeTriggered = NO;
+#endif
     // Release any on-screen controls held by these touches, so they don't
     // keep a stick deflected (or get re-applied when the controls are laid
     // out again) after the system cancels the touches

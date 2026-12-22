@@ -55,6 +55,7 @@
     bool _background;
     BOOL _largeAppTiles;
     BOOL _directStreamPending;
+    CAGradientLayer* _studioAmbientLayer;
 #if TARGET_OS_TV
     UITapGestureRecognizer* _menuRecognizer;
 #endif
@@ -120,14 +121,18 @@ static NSMutableSet* hostList;
 
 - (void)disableUpButton {
 #if !TARGET_OS_TV
-    [self->_upButton setTitle:nil];
-    self->_upButton.hidden = YES;
+    [self->_upButton setTitle:@"+ 添加"];
+    [self->_upButton setTarget:self];
+    [self->_upButton setAction:@selector(addHostClicked)];
+    self->_upButton.hidden = NO;
 #endif
 }
 
 - (void)enableUpButton {
 #if !TARGET_OS_TV
     [self->_upButton setTitle:@"主机列表"];
+    [self->_upButton setTarget:self];
+    [self->_upButton setAction:@selector(showHostSelectionView)];
     self->_upButton.hidden = NO;
 #endif
 }
@@ -135,30 +140,51 @@ static NSMutableSet* hostList;
 - (void)configureNavigationBarAppearance {
     UINavigationBar *navigationBar = self.navigationController.navigationBar;
     navigationBar.translucent = YES;
-    navigationBar.tintColor = [UIColor whiteColor];
 
 #if !TARGET_OS_TV
-    // MainFrameViewController uses a dark background even when the system is in
-    // Light Mode, so keep the navigation bar in Dark Mode for legibility and
-    // dark translucent/Liquid Glass styling.
-    navigationBar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    BOOL light = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
+    navigationBar.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
+    navigationBar.tintColor = [Utils nnPrimaryTextColor];
 
     UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init];
     [appearance configureWithDefaultBackground];
-    appearance.backgroundEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
-    // Match Moonlight's dark charcoal palette (#1F2124) with translucency so the
-    // bar stays clearly distinct from the gray canvas on both Hosts and App Grid.
-    appearance.backgroundColor = [UIColor colorWithRed:0.122 green:0.129 blue:0.141 alpha:0.85];
-    appearance.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.15];
-    appearance.titleTextAttributes = @{ NSForegroundColorAttributeName: [UIColor whiteColor] };
+    appearance.backgroundEffect = [UIBlurEffect effectWithStyle:(light ? UIBlurEffectStyleSystemChromeMaterialLight : UIBlurEffectStyleSystemChromeMaterialDark)];
+    appearance.backgroundColor = light
+        ? [UIColor colorWithRed:0.96 green:0.97 blue:0.98 alpha:0.80]
+        : [UIColor colorWithRed:0.078 green:0.082 blue:0.094 alpha:0.78];
+    appearance.shadowColor = light
+        ? [UIColor colorWithWhite:0.0 alpha:0.08]
+        : [UIColor colorWithWhite:1.0 alpha:0.09];
+    appearance.titleTextAttributes = @{
+        NSForegroundColorAttributeName: [Utils nnPrimaryTextColor],
+        NSFontAttributeName: [UIFont systemFontOfSize:17.0f weight:UIFontWeightSemibold]
+    };
 
     navigationBar.standardAppearance = appearance;
     navigationBar.compactAppearance = appearance;
     navigationBar.scrollEdgeAppearance = appearance;
     navigationBar.compactScrollEdgeAppearance = appearance;
+
+    self.navigationController.view.backgroundColor = [Utils nnCanvasBackgroundColor];
+    self.view.backgroundColor = [Utils nnCanvasBackgroundColor];
+    if (_studioAmbientLayer != nil) {
+        if (light) {
+            _studioAmbientLayer.colors = @[
+                (id)[UIColor colorWithRed:0.985 green:0.990 blue:0.998 alpha:1.0].CGColor,
+                (id)[UIColor colorWithRed:0.945 green:0.955 blue:0.968 alpha:1.0].CGColor,
+                (id)[UIColor colorWithRed:0.915 green:0.928 blue:0.945 alpha:1.0].CGColor
+            ];
+        } else {
+            _studioAmbientLayer.colors = @[
+                (id)[UIColor colorWithRed:0.09 green:0.12 blue:0.16 alpha:1.0].CGColor,
+                (id)[UIColor colorWithRed:0.078 green:0.082 blue:0.094 alpha:1.0].CGColor,
+                (id)[UIColor colorWithRed:0.06 green:0.065 blue:0.075 alpha:1.0].CGColor
+            ];
+        }
+    }
 #else
-    // tvOS doesn't support UINavigationBarAppearance
-    navigationBar.barTintColor = [UIColor colorWithRed:0.122 green:0.129 blue:0.141 alpha:1.0];
+    navigationBar.tintColor = [UIColor whiteColor];
+    navigationBar.barTintColor = [UIColor colorWithRed:0.078 green:0.082 blue:0.094 alpha:1.0];
     navigationBar.titleTextAttributes = @{ NSForegroundColorAttributeName: [UIColor whiteColor] };
 #endif
 }
@@ -176,19 +202,28 @@ static NSMutableSet* hostList;
         self.title = _selectedHost.name;
     }
     else if ([hostList count] == 0) {
-        self.title = @"正在搜索局域网内的电脑...";
+        self.title = @"NN远程 · 搜索局域网主机...";
     }
     else {
-        self.title = @"选择主机";
+        self.title = @"NN远程";
     }
 }
 
 - (TemporaryApp *)preferredDirectStreamAppForHost:(TemporaryHost *)host {
+    NSArray *apps = [[host.appList allObjects] sortedArrayUsingSelector:@selector(compareName:)];
+#if !TARGET_OS_TV
+    NSInteger displayIdx = [Utils selectedDisplayIndex];
+    NSString *targetName = (displayIdx == 1) ? @"Desktop 2" : @"Desktop";
+    for (TemporaryApp *app in apps) {
+        if ([app.name caseInsensitiveCompare:targetName] == NSOrderedSame) {
+            return app;
+        }
+    }
+#endif
     TemporaryApp *runningApp = [self findRunningApp:host];
     if (runningApp != nil) {
         return runningApp;
     }
-    NSArray *apps = [[host.appList allObjects] sortedArrayUsingSelector:@selector(compareName:)];
     for (TemporaryApp *app in apps) {
         if ([app.name caseInsensitiveCompare:@"Desktop"] == NSOrderedSame) {
             return app;
@@ -615,7 +650,7 @@ static NSMutableSet* hostList;
                         NSString* message;
                         
                         if (portTestResult == 0) {
-                            message = @"当前网络未拦截 Moonlight。如果仍无法连接，请检查电脑防火墙设置。";
+                            message = @"当前网络未拦截 NN远程。如果仍无法连接，请检查电脑防火墙设置。";
                         }
                         else if (portTestResult == ML_TEST_RESULT_INCONCLUSIVE) {
                             message = @"无法连接测试服务器，请检查网络后重试。";
@@ -685,7 +720,7 @@ static NSMutableSet* hostList;
                         unsigned int portTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443,
                                                                                 ML_PORT_FLAG_TCP_47984 | ML_PORT_FLAG_TCP_47989);
                         if (portTestResults != ML_TEST_RESULT_INCONCLUSIVE && portTestResults != 0) {
-                            error = [error stringByAppendingString:@"\n\n当前网络拦截了 Moonlight，在此网络下可能无法串流。"];
+                            error = [error stringByAppendingString:@"\n\n当前网络拦截了 NN远程，在此网络下可能无法串流。"];
                         }
                         
                         UIAlertController* hostNotFoundAlert = [UIAlertController alertControllerWithTitle:@"手动添加主机" message:error preferredStyle:UIAlertControllerStyleAlert];
@@ -1009,6 +1044,7 @@ static NSMutableSet* hostList;
     if ([segue.destinationViewController isKindOfClass:[StreamFrameViewController class]]) {
         StreamFrameViewController* streamFrame = segue.destinationViewController;
         streamFrame.streamConfig = _streamConfig;
+        streamFrame.activeHost = _selectedHost;
     }
 }
 
@@ -1047,6 +1083,9 @@ static NSMutableSet* hostList;
     // Our view can change size (like when an iPhone Duo is folded or unfolded),
     // so keep the host list sized to it and lay the hosts out again if it changes.
     CGRect hostFrame = [self hostScrollViewFrame];
+    if (_studioAmbientLayer != nil) {
+        _studioAmbientLayer.frame = self.view.bounds;
+    }
     if (hostScrollView != nil && !CGRectEqualToRect(hostScrollView.frame, hostFrame)) {
         hostScrollView.frame = hostFrame;
         [self updateHosts];
@@ -1085,6 +1124,28 @@ static NSMutableSet* hostList;
 {
     [super viewDidLoad];
 
+    // Theme A Pro Studio: deep slate charcoal canvas (#141518) with subtle cool studio top sheen
+    UIColor *studioBg = [UIColor colorWithRed:0.078 green:0.082 blue:0.094 alpha:1.0];
+    self.view.backgroundColor = studioBg;
+    self.collectionView.backgroundColor = [UIColor clearColor];
+
+    _studioAmbientLayer = [CAGradientLayer layer];
+    _studioAmbientLayer.frame = self.view.bounds;
+    _studioAmbientLayer.colors = @[
+        (id)[UIColor colorWithRed:0.09 green:0.12 blue:0.16 alpha:1.0].CGColor,
+        (id)studioBg.CGColor,
+        (id)[UIColor colorWithRed:0.06 green:0.065 blue:0.075 alpha:1.0].CGColor
+    ];
+    _studioAmbientLayer.locations = @[@0.0, @0.42, @1.0];
+    _studioAmbientLayer.startPoint = CGPointMake(0.5, 0.0);
+    _studioAmbientLayer.endPoint = CGPointMake(0.5, 1.0);
+    [self.view.layer insertSublayer:_studioAmbientLayer atIndex:0];
+
+#if !TARGET_OS_TV
+    [self registerForTraitChanges:@[[UITraitUserInterfaceStyle class]] withAction:@selector(configureNavigationBarAppearance)];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(configureNavigationBarAppearance) name:NNThemeDidChangeNotification object:nil];
+#endif
+
     [self configureNavigationBarAppearance];
 #if TARGET_OS_TV
     UIImageSymbolConfiguration *settingsIconConfig = [UIImageSymbolConfiguration configurationWithPointSize:40 weight:UIImageSymbolWeightMedium];
@@ -1118,7 +1179,7 @@ static NSMutableSet* hostList;
     // The navigation bar can sit below a reserved area at the top of the screen even
     // with the status bar hidden (like on iPhone Duo), so fill that area with the
     // navigation bar color instead of leaving a black band above the bar.
-    self.navigationController.view.backgroundColor = [UIColor colorWithRed:0.122 green:0.129 blue:0.141 alpha:1.0];
+    self.navigationController.view.backgroundColor = [UIColor colorWithRed:0.078 green:0.082 blue:0.094 alpha:1.0];
 #else
     // The settings button will direct the user into the Settings app on tvOS
     [_settingsButton setTarget:self];
@@ -1433,7 +1494,7 @@ static NSMutableSet* hostList;
 #if TARGET_OS_TV
     return 100.0;
 #else
-    return addComp.frame.size.width / 2.0;
+    return ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad) ? 28.0 : 18.0;
 #endif
 }
 

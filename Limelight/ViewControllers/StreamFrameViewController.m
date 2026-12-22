@@ -12,6 +12,11 @@
 #import "StreamManager.h"
 #import "ControllerSupport.h"
 #import "DataManager.h"
+#import "Utils.h"
+#import "TemporaryApp.h"
+#import "HttpManager.h"
+#import "HttpRequest.h"
+#import "HttpResponse.h"
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -58,10 +63,25 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     BOOL _isBackgrounded;
     BOOL _needsReconnectOnForeground;
     BOOL _isUserExiting;
+    BOOL _isSwitchingDisplay;
     NSOperationQueue *_streamOpQueue;
     
 #if !TARGET_OS_TV
     UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
+    UIButton *_quickSettingsFab;
+    CGPoint _fabDragStart;
+    UIView *_quickDrawerDimView;
+    UIView *_quickDrawerPanel;
+    UIVisualEffectView *_quickDrawerBlur;
+    UIScrollView *_quickDrawerScroll;
+    UILabel *_drawerMouseValLabel;
+    UILabel *_drawerScrollValLabel;
+    UILabel *_drawerKbScaleValLabel;
+    UISegmentedControl *_drawerDisplaySeg;
+    UISegmentedControl *_drawerTouchSeg;
+    UISegmentedControl *_drawerKbModeSeg;
+    UISegmentedControl *_drawerThemeSeg;
+    UISegmentedControl *_drawerStatsSeg;
 #endif
 }
 
@@ -211,7 +231,436 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     [self.view addSubview:_stageLabel];
     [self.view addSubview:_spinner];
     [self.view addSubview:_tipLabel];
+
+#if !TARGET_OS_TV
+    [self setupInStreamQuickSettingsUI];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refreshQuickDrawerTheme) name:NNThemeDidChangeNotification object:nil];
+#endif
 }
+
+#if !TARGET_OS_TV
+- (void)setupInStreamQuickSettingsUI {
+    CGFloat fabSize = 36.0f;
+    _quickSettingsFab = [UIButton buttonWithType:UIButtonTypeSystem];
+    _quickSettingsFab.frame = CGRectMake(self.view.bounds.size.width - fabSize - 14.0f, 52.0f, fabSize, fabSize);
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightMedium];
+    [_quickSettingsFab setImage:[UIImage systemImageNamed:@"gearshape.fill" withConfiguration:cfg] forState:UIControlStateNormal];
+    _quickSettingsFab.tintColor = [UIColor whiteColor];
+    _quickSettingsFab.backgroundColor = [UIColor colorWithRed:0.10 green:0.11 blue:0.13 alpha:0.65];
+    _quickSettingsFab.layer.cornerRadius = fabSize / 2.0f;
+    _quickSettingsFab.layer.borderWidth = 0.6f;
+    _quickSettingsFab.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+    _quickSettingsFab.alpha = 0.40f;
+    [_quickSettingsFab addTarget:self action:@selector(openQuickSettingsDrawer) forControlEvents:UIControlEventTouchUpInside];
+
+    UIPanGestureRecognizer *fabPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleFabDrag:)];
+    [_quickSettingsFab addGestureRecognizer:fabPan];
+    [self.view addSubview:_quickSettingsFab];
+
+    // Dimming backdrop
+    _quickDrawerDimView = [[UIView alloc] initWithFrame:self.view.bounds];
+    _quickDrawerDimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.32];
+    _quickDrawerDimView.alpha = 0.0f;
+    _quickDrawerDimView.hidden = YES;
+    UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(closeQuickSettingsDrawer)];
+    [_quickDrawerDimView addGestureRecognizer:dismissTap];
+    [self.view addSubview:_quickDrawerDimView];
+
+    // Slide-over Liquid Glass panel on right
+    CGFloat drawerW = 316.0f;
+    _quickDrawerPanel = [[UIView alloc] initWithFrame:CGRectMake(self.view.bounds.size.width, 0, drawerW, self.view.bounds.size.height)];
+    _quickDrawerPanel.hidden = YES;
+    _quickDrawerPanel.layer.cornerRadius = 22.0f;
+    _quickDrawerPanel.layer.cornerCurve = kCACornerCurveContinuous;
+    _quickDrawerPanel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner;
+    _quickDrawerPanel.clipsToBounds = YES;
+    _quickDrawerPanel.layer.borderWidth = 0.7f;
+    [self.view addSubview:_quickDrawerPanel];
+
+    _quickDrawerBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    _quickDrawerBlur.frame = _quickDrawerPanel.bounds;
+    _quickDrawerBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [_quickDrawerPanel addSubview:_quickDrawerBlur];
+
+    _quickDrawerScroll = [[UIScrollView alloc] initWithFrame:_quickDrawerPanel.bounds];
+    _quickDrawerScroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _quickDrawerScroll.showsVerticalScrollIndicator = NO;
+    [_quickDrawerPanel addSubview:_quickDrawerScroll];
+
+    [self populateQuickDrawerControls];
+    [self refreshQuickDrawerTheme];
+}
+
+- (void)populateQuickDrawerControls {
+    CGFloat pad = 18.0f;
+    CGFloat w = 316.0f - pad * 2;
+    CGFloat y = 26.0f;
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, w - 36, 26)];
+    title.text = @"远控快捷设置";
+    title.font = [UIFont systemFontOfSize:19.0f weight:UIFontWeightBold];
+    [_quickDrawerScroll addSubview:title];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.frame = CGRectMake(pad + w - 32, y - 2, 32, 30);
+    [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
+    closeBtn.titleLabel.font = [UIFont systemFontOfSize:17.0f weight:UIFontWeightSemibold];
+    [closeBtn addTarget:self action:@selector(closeQuickSettingsDrawer) forControlEvents:UIControlEventTouchUpInside];
+    [_quickDrawerScroll addSubview:closeBtn];
+
+    // 1. Display switcher (Primary / Secondary)
+    y += 42;
+    [self addDrawerLabel:@"切换显示器" atY:y width:w];
+    y += 24;
+    _drawerDisplaySeg = [[UISegmentedControl alloc] initWithItems:@[@"主屏 (1)", @"副屏 (2)"]];
+    _drawerDisplaySeg.frame = CGRectMake(pad, y, w, 30);
+    _drawerDisplaySeg.selectedSegmentIndex = [Utils selectedDisplayIndex];
+    [_drawerDisplaySeg addTarget:self action:@selector(drawerDisplayChanged:) forControlEvents:UIControlEventValueChanged];
+    [_quickDrawerScroll addSubview:_drawerDisplaySeg];
+
+    // 2. Touch Mode (Live switch without disconnecting!)
+    y += 42;
+    [self addDrawerLabel:@"触控模式（即时生效）" atY:y width:w];
+    y += 24;
+    _drawerTouchSeg = [[UISegmentedControl alloc] initWithItems:@[@"触控板", @"触摸屏"]];
+    _drawerTouchSeg.frame = CGRectMake(pad, y, w, 30);
+    _drawerTouchSeg.selectedSegmentIndex = _settings.absoluteTouchMode ? 1 : 0;
+    [_drawerTouchSeg addTarget:self action:@selector(drawerTouchModeChanged:) forControlEvents:UIControlEventValueChanged];
+    [_quickDrawerScroll addSubview:_drawerTouchSeg];
+
+    // 3. Mouse Sensitivity
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    float mouseSens = [defaults floatForKey:@"MLMouseSensitivity"];
+    if (mouseSens < 0.5f || mouseSens > 3.0f) mouseSens = 1.0f;
+    float scrollSens = [defaults floatForKey:@"MLScrollSensitivity"];
+    if (scrollSens < 0.5f || scrollSens > 3.0f) scrollSens = 1.0f;
+
+    y += 42;
+    [self addDrawerLabel:@"鼠标灵敏度" atY:y width:w - 56];
+    _drawerMouseValLabel = [self addDrawerValueLabel:[NSString stringWithFormat:@"%.1fx", mouseSens] atY:y totalWidth:w];
+    y += 24;
+    UISlider *mouseSlider = [[UISlider alloc] initWithFrame:CGRectMake(pad, y, w, 30)];
+    mouseSlider.minimumValue = 0.5f;
+    mouseSlider.maximumValue = 3.0f;
+    mouseSlider.value = mouseSens;
+    [mouseSlider addTarget:self action:@selector(drawerMouseSensChanged:) forControlEvents:UIControlEventValueChanged];
+    [_quickDrawerScroll addSubview:mouseSlider];
+
+    // 4. Scroll Sensitivity
+    y += 40;
+    [self addDrawerLabel:@"滚动灵敏度" atY:y width:w - 56];
+    _drawerScrollValLabel = [self addDrawerValueLabel:[NSString stringWithFormat:@"%.1fx", scrollSens] atY:y totalWidth:w];
+    y += 24;
+    UISlider *scrollSlider = [[UISlider alloc] initWithFrame:CGRectMake(pad, y, w, 30)];
+    scrollSlider.minimumValue = 0.5f;
+    scrollSlider.maximumValue = 3.0f;
+    scrollSlider.value = scrollSens;
+    [scrollSlider addTarget:self action:@selector(drawerScrollSensChanged:) forControlEvents:UIControlEventValueChanged];
+    [_quickDrawerScroll addSubview:scrollSlider];
+
+    // 5. Keyboard Mode + Toggle button + Floating scale
+    y += 42;
+    [self addDrawerLabel:@"键盘方案" atY:y width:w];
+    y += 24;
+    _drawerKbModeSeg = [[UISegmentedControl alloc] initWithItems:@[@"系统键盘", @"悬浮全键盘"]];
+    _drawerKbModeSeg.frame = CGRectMake(pad, y, w, 30);
+    _drawerKbModeSeg.selectedSegmentIndex = [Utils keyboardMode];
+    [_drawerKbModeSeg addTarget:self action:@selector(drawerKbModeChanged:) forControlEvents:UIControlEventValueChanged];
+    [_quickDrawerScroll addSubview:_drawerKbModeSeg];
+
+    y += 38;
+    UIButton *kbToggleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    kbToggleBtn.frame = CGRectMake(pad, y, w, 36);
+    [kbToggleBtn setTitle:@"呼出 / 收起键盘" forState:UIControlStateNormal];
+    [kbToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    kbToggleBtn.titleLabel.font = [UIFont systemFontOfSize:14.0f weight:UIFontWeightSemibold];
+    kbToggleBtn.backgroundColor = [Utils nnAccentBlueColor];
+    kbToggleBtn.layer.cornerRadius = 10.0f;
+    kbToggleBtn.tag = 9001;
+    [kbToggleBtn addTarget:self action:@selector(drawerToggleKeyboardTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_quickDrawerScroll addSubview:kbToggleBtn];
+
+    y += 46;
+    float kbScale = [Utils floatingKeyboardScale];
+    [self addDrawerLabel:@"悬浮键盘大小" atY:y width:w - 56];
+    _drawerKbScaleValLabel = [self addDrawerValueLabel:[NSString stringWithFormat:@"%d%%", (int)roundf(kbScale * 100.0f)] atY:y totalWidth:w];
+    y += 24;
+    UISlider *kbScaleSlider = [[UISlider alloc] initWithFrame:CGRectMake(pad, y, w, 30)];
+    kbScaleSlider.minimumValue = 0.7f;
+    kbScaleSlider.maximumValue = 1.3f;
+    kbScaleSlider.value = kbScale;
+    [kbScaleSlider addTarget:self action:@selector(drawerKbScaleChanged:) forControlEvents:UIControlEventValueChanged];
+    [_quickDrawerScroll addSubview:kbScaleSlider];
+
+    // 6. Appearance Mode
+    y += 42;
+    [self addDrawerLabel:@"外观模式" atY:y width:w];
+    y += 24;
+    _drawerThemeSeg = [[UISegmentedControl alloc] initWithItems:@[@"跟随系统", @"浅色", @"深色"]];
+    _drawerThemeSeg.frame = CGRectMake(pad, y, w, 30);
+    _drawerThemeSeg.selectedSegmentIndex = [Utils appearanceMode];
+    [_drawerThemeSeg addTarget:self action:@selector(drawerThemeChanged:) forControlEvents:UIControlEventValueChanged];
+    [_quickDrawerScroll addSubview:_drawerThemeSeg];
+
+    // 7. Stats Overlay
+    y += 42;
+    [self addDrawerLabel:@"性能统计悬浮窗" atY:y width:w];
+    y += 24;
+    _drawerStatsSeg = [[UISegmentedControl alloc] initWithItems:@[@"关闭", @"开启"]];
+    _drawerStatsSeg.frame = CGRectMake(pad, y, w, 30);
+    _drawerStatsSeg.selectedSegmentIndex = (_statsUpdateTimer != nil || _settings.statsOverlay) ? 1 : 0;
+    [_drawerStatsSeg addTarget:self action:@selector(drawerStatsChanged:) forControlEvents:UIControlEventValueChanged];
+    [_quickDrawerScroll addSubview:_drawerStatsSeg];
+
+    // 8. Disconnect button
+    y += 50;
+    UIButton *exitBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    exitBtn.frame = CGRectMake(pad, y, w, 40);
+    [exitBtn setTitle:@"断开并返回主机列表" forState:UIControlStateNormal];
+    [exitBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    exitBtn.titleLabel.font = [UIFont systemFontOfSize:14.5f weight:UIFontWeightSemibold];
+    exitBtn.backgroundColor = [UIColor colorWithRed:0.90 green:0.24 blue:0.22 alpha:0.92];
+    exitBtn.layer.cornerRadius = 12.0f;
+    exitBtn.tag = 9002;
+    [exitBtn addTarget:self action:@selector(drawerExitTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_quickDrawerScroll addSubview:exitBtn];
+
+    _quickDrawerScroll.contentSize = CGSizeMake(316.0f, y + 72.0f);
+}
+
+- (UILabel *)addDrawerLabel:(NSString *)text atY:(CGFloat)y width:(CGFloat)w {
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(18.0f, y, w, 20)];
+    lb.text = text;
+    lb.font = [UIFont systemFontOfSize:13.5f weight:UIFontWeightMedium];
+    [_quickDrawerScroll addSubview:lb];
+    return lb;
+}
+
+- (UILabel *)addDrawerValueLabel:(NSString *)text atY:(CGFloat)y totalWidth:(CGFloat)w {
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(18.0f + w - 56, y, 56, 20)];
+    lb.text = text;
+    lb.font = [UIFont monospacedDigitSystemFontOfSize:13.5f weight:UIFontWeightSemibold];
+    lb.textAlignment = NSTextAlignmentRight;
+    lb.tag = 8888;
+    [_quickDrawerScroll addSubview:lb];
+    return lb;
+}
+
+- (void)refreshQuickDrawerTheme {
+    BOOL light = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight);
+    _quickDrawerBlur.effect = [UIBlurEffect effectWithStyle:(light ? UIBlurEffectStyleSystemChromeMaterialLight : UIBlurEffectStyleSystemChromeMaterialDark)];
+    _quickDrawerPanel.layer.borderColor = [Utils nnCardBorderColor].CGColor;
+    UIColor *blue = [Utils nnAccentBlueColor];
+    UIColor *primary = [Utils nnPrimaryTextColor];
+    UIColor *segBg = [Utils nnSegmentBackgroundColor];
+    UIColor *trackMuted = light ? [UIColor colorWithWhite:0.0 alpha:0.12] : [UIColor colorWithWhite:1.0 alpha:0.16];
+
+    for (UIView *sub in _quickDrawerScroll.subviews) {
+        if ([sub isKindOfClass:[UILabel class]]) {
+            ((UILabel *)sub).textColor = (sub.tag == 8888) ? blue : primary;
+        } else if ([sub isKindOfClass:[UISegmentedControl class]]) {
+            UISegmentedControl *seg = (UISegmentedControl *)sub;
+            seg.selectedSegmentTintColor = blue;
+            seg.backgroundColor = segBg;
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: primary} forState:UIControlStateNormal];
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor]} forState:UIControlStateSelected];
+        } else if ([sub isKindOfClass:[UISlider class]]) {
+            UISlider *sl = (UISlider *)sub;
+            sl.minimumTrackTintColor = blue;
+            sl.maximumTrackTintColor = trackMuted;
+        } else if ([sub isKindOfClass:[UIButton class]] && sub.tag == 9001) {
+            sub.backgroundColor = blue;
+        }
+    }
+}
+
+- (void)handleFabDrag:(UIPanGestureRecognizer *)pan {
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        _fabDragStart = _quickSettingsFab.center;
+        _quickSettingsFab.alpha = 0.85f;
+    } else if (pan.state == UIGestureRecognizerStateChanged) {
+        CGPoint t = [pan translationInView:self.view];
+        CGFloat cx = MAX(26, MIN(self.view.bounds.size.width - 26, _fabDragStart.x + t.x));
+        CGFloat cy = MAX(42, MIN(self.view.bounds.size.height - 42, _fabDragStart.y + t.y));
+        _quickSettingsFab.center = CGPointMake(cx, cy);
+    } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        CGFloat targetX = (_quickSettingsFab.center.x < self.view.bounds.size.width / 2.0f)
+            ? 28.0f
+            : (self.view.bounds.size.width - 28.0f);
+        [UIView animateWithDuration:0.22 animations:^{
+            self->_quickSettingsFab.center = CGPointMake(targetX, self->_quickSettingsFab.center.y);
+            self->_quickSettingsFab.alpha = 0.40f;
+        }];
+    }
+}
+
+- (void)openQuickSettingsDrawer {
+    [self refreshQuickDrawerTheme];
+    _drawerDisplaySeg.selectedSegmentIndex = [Utils selectedDisplayIndex];
+    _drawerTouchSeg.selectedSegmentIndex = _settings.absoluteTouchMode ? 1 : 0;
+    _drawerKbModeSeg.selectedSegmentIndex = [Utils keyboardMode];
+    _drawerThemeSeg.selectedSegmentIndex = [Utils appearanceMode];
+    _drawerStatsSeg.selectedSegmentIndex = (_statsUpdateTimer != nil) ? 1 : 0;
+
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    CGFloat drawerW = 316.0f;
+    _quickDrawerDimView.frame = self.view.bounds;
+    _quickDrawerPanel.frame = CGRectMake(w, 0, drawerW, h);
+    _quickDrawerDimView.hidden = NO;
+    _quickDrawerPanel.hidden = NO;
+    [self.view bringSubviewToFront:_quickDrawerDimView];
+    [self.view bringSubviewToFront:_quickDrawerPanel];
+
+    [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self->_quickDrawerDimView.alpha = 1.0f;
+        self->_quickDrawerPanel.frame = CGRectMake(w - drawerW, 0, drawerW, h);
+    } completion:nil];
+}
+
+- (void)closeQuickSettingsDrawer {
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    CGFloat drawerW = 316.0f;
+    [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+        self->_quickDrawerDimView.alpha = 0.0f;
+        self->_quickDrawerPanel.frame = CGRectMake(w, 0, drawerW, h);
+    } completion:^(BOOL finished) {
+        self->_quickDrawerDimView.hidden = YES;
+        self->_quickDrawerPanel.hidden = YES;
+    }];
+}
+
+- (void)drawerDisplayChanged:(UISegmentedControl *)sender {
+    NSInteger idx = sender.selectedSegmentIndex;
+    [Utils setSelectedDisplayIndex:idx];
+    [self closeQuickSettingsDrawer];
+
+    if (self.activeHost == nil) {
+        return;
+    }
+    NSString *targetName = (idx == 1) ? @"Desktop 2" : @"Desktop";
+    TemporaryApp *targetApp = nil;
+    for (TemporaryApp *app in self.activeHost.appList) {
+        if ([app.name caseInsensitiveCompare:targetName] == NSOrderedSame) {
+            targetApp = app;
+            break;
+        }
+    }
+    if (targetApp == nil) {
+        return;
+    }
+
+    _isSwitchingDisplay = YES;
+    [_statsUpdateTimer invalidate];
+    _statsUpdateTimer = nil;
+    [_streamMan stopStream];
+
+    self.streamConfig.appID = targetApp.id;
+    self.streamConfig.appName = targetApp.name;
+
+    [_stageLabel setText:[NSString stringWithFormat:@"正在切换至%@...", (idx == 1 ? @"副屏 (2)" : @"主屏 (1)")]];
+    [_stageLabel sizeToFit];
+    _stageLabel.center = CGPointMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2);
+    _stageLabel.hidden = NO;
+    [_spinner startAnimating];
+
+    TemporaryHost *host = self.activeHost;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        // Quit current Sunshine app session so Sunshine executes the new display's prep-cmd cleanly
+        HttpManager *hMan = [[HttpManager alloc] initWithHost:host];
+        HttpResponse *quitResp = [[HttpResponse alloc] init];
+        [hMan executeRequestSynchronously:[HttpRequest requestForResponse:quitResp withUrlRequest:[hMan newQuitAppRequest]]];
+        usleep(350 * 1000);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_isSwitchingDisplay = NO;
+            if (!self->_isUserExiting) {
+                [self startStreamSessionWithReconnecting:YES];
+            }
+        });
+    });
+}
+
+- (void)drawerTouchModeChanged:(UISegmentedControl *)sender {
+    BOOL absolute = (sender.selectedSegmentIndex == 1);
+    _settings.absoluteTouchMode = absolute;
+    [_streamView setAbsoluteTouchModeEnabled:absolute];
+    DataManager *dataMan = [[DataManager alloc] init];
+    [dataMan saveSettingsWithBitrate:[_settings.bitrate integerValue]
+                           framerate:[_settings.framerate integerValue]
+                              height:[_settings.height integerValue]
+                               width:[_settings.width integerValue]
+                      resolutionMode:_settings.resolutionMode
+                         audioConfig:[_settings.audioConfig integerValue]
+                    onscreenControls:[_settings.onscreenControls integerValue]
+                       optimizeGames:_settings.optimizeGames
+                     multiController:_settings.multiController
+                     swapABXYButtons:_settings.swapABXYButtons
+                           audioOnPC:_settings.playAudioOnPC
+                      preferredCodec:_settings.preferredCodec
+                      useFramePacing:_settings.useFramePacing
+                           enableHdr:_settings.enableHdr
+                   absoluteTouchMode:absolute
+                        statsOverlay:_settings.statsOverlay
+                    videoScalingMode:_settings.videoScalingMode];
+}
+
+- (void)drawerMouseSensChanged:(UISlider *)sender {
+    float val = roundf(sender.value * 10.0f) / 10.0f;
+    [[NSUserDefaults standardUserDefaults] setFloat:val forKey:@"MLMouseSensitivity"];
+    _drawerMouseValLabel.text = [NSString stringWithFormat:@"%.1fx", val];
+}
+
+- (void)drawerScrollSensChanged:(UISlider *)sender {
+    float val = roundf(sender.value * 10.0f) / 10.0f;
+    [[NSUserDefaults standardUserDefaults] setFloat:val forKey:@"MLScrollSensitivity"];
+    _drawerScrollValLabel.text = [NSString stringWithFormat:@"%.1fx", val];
+}
+
+- (void)drawerKbModeChanged:(UISegmentedControl *)sender {
+    [Utils setKeyboardMode:sender.selectedSegmentIndex];
+    [_streamView applyKeyboardModeFromPreferences];
+}
+
+- (void)drawerToggleKeyboardTapped {
+    [self closeQuickSettingsDrawer];
+    [_streamView toggleKeyboardVisibility];
+}
+
+- (void)drawerKbScaleChanged:(UISlider *)sender {
+    float val = roundf(sender.value * 20.0f) / 20.0f;
+    _drawerKbScaleValLabel.text = [NSString stringWithFormat:@"%d%%", (int)roundf(val * 100.0f)];
+    [_streamView updateFloatingKeyboardScale:val];
+}
+
+- (void)drawerThemeChanged:(UISegmentedControl *)sender {
+    [Utils setAppearanceMode:sender.selectedSegmentIndex];
+    [self refreshQuickDrawerTheme];
+}
+
+- (void)drawerStatsChanged:(UISegmentedControl *)sender {
+    BOOL enable = (sender.selectedSegmentIndex == 1);
+    _settings.statsOverlay = enable;
+    if (enable) {
+        if (_statsUpdateTimer == nil) {
+            _statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1.0f
+                                                                 target:self
+                                                               selector:@selector(updateStatsOverlay)
+                                                               userInfo:nil
+                                                                repeats:YES];
+        }
+    } else {
+        [_statsUpdateTimer invalidate];
+        _statsUpdateTimer = nil;
+        [self updateOverlayText:nil];
+    }
+}
+
+- (void)drawerExitTapped {
+    [self closeQuickSettingsDrawer];
+    [self returnToMainFrame];
+}
+#endif
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
@@ -238,6 +687,20 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
     if (_overlayView != nil) {
         _overlayView.center = CGPointMake(bounds.size.width / 2, _overlayView.frame.size.height / 2);
     }
+#if !TARGET_OS_TV
+    if (_quickSettingsFab != nil) {
+        CGFloat cx = (_quickSettingsFab.center.x < bounds.size.width / 2.0f) ? 28.0f : (bounds.size.width - 28.0f);
+        CGFloat cy = MAX(42.0f, MIN(bounds.size.height - 42.0f, _quickSettingsFab.center.y));
+        _quickSettingsFab.center = CGPointMake(cx, cy);
+        [self.view bringSubviewToFront:_quickSettingsFab];
+    }
+    if (_quickDrawerDimView != nil && !_quickDrawerDimView.hidden) {
+        _quickDrawerDimView.frame = bounds;
+        _quickDrawerPanel.frame = CGRectMake(bounds.size.width - 316.0f, 0, 316.0f, bounds.size.height);
+        [self.view bringSubviewToFront:_quickDrawerDimView];
+        [self.view bringSubviewToFront:_quickDrawerPanel];
+    }
+#endif
 }
 
 - (UIView *)viewForZoomingInScrollView:(UIScrollView *)scrollView {
@@ -513,6 +976,11 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
 - (void)connectionTerminated:(int)errorCode {
     Log(LOG_I, @"Connection terminated: %d", errorCode);
 
+    if (_isSwitchingDisplay) {
+        Log(LOG_I, @"Ignoring connectionTerminated during display switch");
+        return;
+    }
+
     if ((_isBackgrounded || _needsReconnectOnForeground) && !_isUserExiting) {
         Log(LOG_I, @"Stream dropped while backgrounded; will auto-reconnect on foreground");
         _needsReconnectOnForeground = YES;
@@ -536,7 +1004,7 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
         
         if (portTestResults != ML_TEST_RESULT_INCONCLUSIVE && portTestResults != 0) {
             title = @"连接错误";
-            message = @"当前网络拦截了 Moonlight，在此网络下可能无法串流。";
+            message = @"当前网络拦截了 NN远程，在此网络下可能无法串流。";
         }
         else {
             switch (errorCode) {
@@ -618,6 +1086,11 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
 - (void) stageFailed:(const char*)stageName withError:(int)errorCode portTestFlags:(int)portTestFlags {
     Log(LOG_I, @"Stage %s failed: %d", stageName, errorCode);
 
+    if (_isSwitchingDisplay) {
+        Log(LOG_I, @"Ignoring connectionTerminated during display switch");
+        return;
+    }
+
     if ((_isBackgrounded || _needsReconnectOnForeground) && !_isUserExiting) {
         _needsReconnectOnForeground = YES;
         [_streamMan stopStream];
@@ -637,7 +1110,7 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
             message = [message stringByAppendingString:[NSString stringWithFormat:@"\n\n请检查防火墙和端口转发规则：\n%s", failingPorts]];
         }
         if (portTestResults != ML_TEST_RESULT_INCONCLUSIVE && portTestResults != 0) {
-            message = [message stringByAppendingString:@"\n\n当前网络拦截了 Moonlight，在此网络下可能无法串流。"];
+            message = [message stringByAppendingString:@"\n\n当前网络拦截了 NN远程，在此网络下可能无法串流。"];
         }
         
         UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"连接失败"

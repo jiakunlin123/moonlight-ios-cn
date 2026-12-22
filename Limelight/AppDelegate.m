@@ -10,6 +10,7 @@
 #import "CryptoManager.h"
 #import "KeychainManager.h"
 #import "Settings+CoreDataClass.h"
+#import "Utils.h"
 
 #include "Limelight.h"
 
@@ -384,6 +385,16 @@ static void liLogMessage(const char* format, ...)
 
     // Existing code reaches the window through the app delegate
     appDelegate.window = self.window;
+#if !TARGET_OS_TV
+    NSInteger mode = [Utils appearanceMode];
+    if (mode == 1) {
+        self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    } else if (mode == 2) {
+        self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    } else {
+        self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
+    }
+#endif
     [self.window makeKeyAndVisible];
 }
 

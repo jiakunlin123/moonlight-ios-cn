@@ -33,9 +33,27 @@ typedef NS_ENUM(int, State) {
 
 #if !TARGET_OS_TV
 + (void) launchUrl:(NSString*)urlString;
++ (NSInteger) appearanceMode; // 0: System, 1: Light, 2: Dark
++ (void) setAppearanceMode:(NSInteger)mode;
++ (void) applyAppearanceModeToAllWindows;
++ (UIColor *) nnCanvasBackgroundColor;
++ (UIColor *) nnCardBackgroundColor;
++ (UIColor *) nnCardBorderColor;
++ (UIColor *) nnPrimaryTextColor;
++ (UIColor *) nnSecondaryTextColor;
++ (UIColor *) nnAccentBlueColor;
++ (UIColor *) nnSegmentBackgroundColor;
++ (NSInteger) keyboardMode; // 0: System, 1: Floating Mac Numpad
++ (void) setKeyboardMode:(NSInteger)mode;
++ (float) floatingKeyboardScale; // 0.7 - 1.3
++ (void) setFloatingKeyboardScale:(float)scale;
++ (NSInteger) selectedDisplayIndex; // 0: Primary (Desktop), 1: Secondary (Desktop 2)
++ (void) setSelectedDisplayIndex:(NSInteger)index;
 #endif
 
 @end
+
+extern NSString * const NNThemeDidChangeNotification;
 
 @interface NSString (NSStringWithTrim)
 
