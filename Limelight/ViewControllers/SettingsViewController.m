@@ -160,8 +160,8 @@ static const int bitrateTable[] = {
     }
     
     // Add a bit of padding so the view doesn't end right at the button of the display
-    self.scrollView.contentSize = CGSizeMake(self.scrollView.contentSize.width,
-                                             highestViewY + 20);
+    self.scrollView.contentSize = CGSizeMake(MAX(self.scrollView.contentSize.width, self.scrollView.bounds.size.width),
+                                             highestViewY + 60);
 }
 
 // Adjust the subviews for the safe area on the iPhone X.
@@ -363,18 +363,35 @@ static const int bitrateTable[] = {
     CGFloat sliderX = self.bitrateSlider.frame.origin.x;
     CGFloat controlWidth = self.bitrateSlider.frame.size.width;
     if (controlWidth <= 0) {
-        controlWidth = 220;
+        controlWidth = 260;
     }
 
-    CGFloat maxY = 0;
+    // Find top-most existing subview and shift all existing controls down so
+    // sensitivity sliders appear right at the top of Settings (immediately visible).
+    CGFloat minY = CGFLOAT_MAX;
     for (UIView *sub in self.scrollView.subviews) {
         if ([sub isKindOfClass:[UILabel class]] ||
             [sub isKindOfClass:[UISegmentedControl class]] ||
-            [sub isKindOfClass:[UISlider class]]) {
-            CGFloat bottom = CGRectGetMaxY(sub.frame);
-            if (bottom > maxY) {
-                maxY = bottom;
+            [sub isKindOfClass:[UISlider class]] ||
+            sub == self.resolutionDisplayView) {
+            if (sub.frame.origin.y < minY) {
+                minY = sub.frame.origin.y;
             }
+        }
+    }
+    if (minY == CGFLOAT_MAX) {
+        minY = 20;
+    }
+
+    CGFloat shiftDown = 148.0f;
+    for (UIView *sub in self.scrollView.subviews) {
+        if ([sub isKindOfClass:[UILabel class]] ||
+            [sub isKindOfClass:[UISegmentedControl class]] ||
+            [sub isKindOfClass:[UISlider class]] ||
+            sub == self.resolutionDisplayView) {
+            CGRect f = sub.frame;
+            f.origin.y += shiftDown;
+            sub.frame = f;
         }
     }
 
@@ -388,7 +405,7 @@ static const int bitrateTable[] = {
         scrollSens = 1.0f;
     }
 
-    CGFloat y = maxY + 20;
+    CGFloat y = minY;
     _mouseSensitivityLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 24)];
     _mouseSensitivityLabel.font = self.bitrateLabel.font;
     _mouseSensitivityLabel.textColor = self.bitrateLabel.textColor ?: [UIColor whiteColor];

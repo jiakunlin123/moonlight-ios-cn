@@ -54,6 +54,7 @@
     NSCache* _boxArtCache;
     bool _background;
     BOOL _largeAppTiles;
+    BOOL _directStreamPending;
 #if TARGET_OS_TV
     UITapGestureRecognizer* _menuRecognizer;
 #endif
@@ -182,6 +183,39 @@ static NSMutableSet* hostList;
     }
 }
 
+- (TemporaryApp *)preferredDirectStreamAppForHost:(TemporaryHost *)host {
+    TemporaryApp *runningApp = [self findRunningApp:host];
+    if (runningApp != nil) {
+        return runningApp;
+    }
+    NSArray *apps = [[host.appList allObjects] sortedArrayUsingSelector:@selector(compareName:)];
+    for (TemporaryApp *app in apps) {
+        if ([app.name caseInsensitiveCompare:@"Desktop"] == NSOrderedSame) {
+            return app;
+        }
+    }
+    return apps.firstObject;
+}
+
+- (void)launchDirectStreamForHost:(TemporaryHost *)host {
+    TemporaryApp *targetApp = [self preferredDirectStreamAppForHost:host];
+    if (targetApp == nil) {
+        [self updateAppsForHost:host];
+        [self hideLoadingFrame:nil];
+        return;
+    }
+    _directStreamPending = NO;
+#if !TARGET_OS_TV
+    if (currentPosition != FrontViewPositionLeft) {
+        [[self revealViewController] revealToggleAnimated:NO];
+    }
+#endif
+    [self prepareToStreamApp:targetApp];
+    [self hideLoadingFrame:^{
+        [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+    }];
+}
+
 - (void)alreadyPaired {
     BOOL usingCachedAppList = false;
     
@@ -200,10 +234,17 @@ static NSMutableSet* hostList;
                 [self hideLoadingFrame: nil];
                 return;
             }
+            if (self->_directStreamPending) {
+                [self launchDirectStreamForHost:host];
+                return;
+            }
             
             [self updateAppsForHost:host];
             [self hideLoadingFrame: nil];
         });
+        if (_directStreamPending) {
+            return;
+        }
     }
     Log(LOG_I, @"Using cached app list: %d", usingCachedAppList);
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -217,6 +258,7 @@ static NSMutableSet* hostList;
         if (![appListResp isStatusOk] || [appListResp getAppList] == nil) {
             Log(LOG_W, @"Failed to get applist: %@", appListResp.statusMessage);
             dispatch_async(dispatch_get_main_queue(), ^{
+                self->_directStreamPending = NO;
                 if (host != self->_selectedHost) {
                     [self hideLoadingFrame: nil];
                     return;
@@ -239,6 +281,11 @@ static NSMutableSet* hostList;
 
                 if (host != self->_selectedHost) {
                     [self hideLoadingFrame: nil];
+                    return;
+                }
+
+                if (self->_directStreamPending) {
+                    [self launchDirectStreamForHost:host];
                     return;
                 }
                 
@@ -380,6 +427,7 @@ static NSMutableSet* hostList;
     
     Log(LOG_D, @"Clicked host: %@", host.name);
     _selectedHost = host;
+    _directStreamPending = (view != nil);
     [self updateTitle];
     [self enableUpButton];
     [self disableNavigation];
@@ -1125,13 +1173,8 @@ static NSMutableSet* hostList;
     [self retrieveSavedHosts];
     _discMan = [[DiscoveryManager alloc] initWithHosts:[hostList allObjects] andCallback:self];
         
-    if ([hostList count] == 1) {
-        [self hostClicked:[hostList anyObject] view:nil];
-    }
-    else {
-        [self updateTitle];
-        [self.view addSubview:hostScrollView];
-    }
+    [self updateTitle];
+    [self.view addSubview:hostScrollView];
 }
 
 #if TARGET_OS_TV
@@ -1259,6 +1302,10 @@ static NSMutableSet* hostList;
     // this view via an error dialog from the stream
     // view, so we won't get a return to active notification
     // for that which would normally fire beginForegroundRefresh.
+    // Always return to host selection view instead of showing the secondary app grid
+    if (_selectedHost != nil && !_directStreamPending) {
+        [self showHostSelectionView];
+    }
     [self beginForegroundRefresh];
 }
 
