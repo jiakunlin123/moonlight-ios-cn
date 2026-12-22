@@ -36,6 +36,8 @@
 - (void) toggleKeyboardVisibility;
 - (void) applyKeyboardModeFromPreferences;
 - (void) updateFloatingKeyboardScale:(float)scale;
+- (void) setFloatingKeyboardShowNumpad:(BOOL)show;
+- (void) nudgeCursorAwake:(BOOL)strongShake;
 #endif
 
 @end

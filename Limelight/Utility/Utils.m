@@ -186,6 +186,15 @@ NSString * const NNThemeDidChangeNotification = @"NNThemeDidChangeNotification";
     [[NSUserDefaults standardUserDefaults] setFloat:clamped forKey:@"MLFloatingKeyboardScale"];
 }
 
++ (BOOL) floatingKeyboardShowNumpad {
+    NSNumber *val = [[NSUserDefaults standardUserDefaults] objectForKey:@"MLFloatingKeyboardShowNumpad"];
+    return (val == nil) ? YES : [val boolValue];
+}
+
++ (void) setFloatingKeyboardShowNumpad:(BOOL)show {
+    [[NSUserDefaults standardUserDefaults] setBool:show forKey:@"MLFloatingKeyboardShowNumpad"];
+}
+
 + (NSInteger) selectedDisplayIndex {
     return [[NSUserDefaults standardUserDefaults] integerForKey:@"MLSelectedDisplayIndex"] == 1 ? 1 : 0;
 }

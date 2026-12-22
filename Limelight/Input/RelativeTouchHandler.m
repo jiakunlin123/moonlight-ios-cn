@@ -79,10 +79,14 @@ static const int REFERENCE_HEIGHT = 720;
 
 - (void)wakeCursorIfIdle {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - lastMouseActivityTime >= 2.0) {
-        LiSendMouseMoveEvent(1, 0);
-        LiSendMouseMoveEvent(-1, 0);
+    if (now - lastMouseActivityTime >= 1.5) {
         lastMouseActivityTime = now;
+        // Cross-frame nudge (+8px then -8px after 20ms) breaks macOS hiddenUntilMouseMoves debounce
+        dispatch_async(clickQueue, ^{
+            LiSendMouseMoveEvent(8, 0);
+            usleep(20 * 1000);
+            LiSendMouseMoveEvent(-8, 0);
+        });
     }
 }
 

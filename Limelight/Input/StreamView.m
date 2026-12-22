@@ -23,7 +23,9 @@
 @property (nonatomic, copy) void (^onClose)(void);
 @property (nonatomic, copy) void (^onSwitchToSystemKeyboard)(void);
 @property (nonatomic, copy) void (^onScaleChanged)(float newScale);
+@property (nonatomic, copy) void (^onNumpadToggled)(BOOL showNumpad);
 - (void)applyScale:(float)scale withinBounds:(CGRect)bounds;
+- (void)setShowNumpad:(BOOL)show withinBounds:(CGRect)bounds;
 - (void)releaseAllModifiers;
 - (void)refreshTheme;
 @end
@@ -33,24 +35,37 @@
     UIView *_headerBar;
     UILabel *_titleLabel;
     UILabel *_scaleLabel;
+    UIButton *_minusBtn;
+    UIButton *_plusBtn;
+    UIButton *_numpadToggleBtn;
+    UIButton *_switchBtn;
+    UIButton *_closeBtn;
+    UIView *_numpadContainer;
     NSMutableSet<NSNumber *> *_heldModifiers;
     NSMutableArray<UIButton *> *_modifierButtons;
     NSMutableArray<UIButton *> *_normalButtons;
     float _currentScale;
+    BOOL _showNumpad;
     CGPoint _dragStartCenter;
 }
 
-static const CGFloat kBaseKbWidth = 792.0f;
+static const CGFloat kFullKbWidth = 792.0f;
+static const CGFloat kCompactKbWidth = 614.0f;
 static const CGFloat kBaseKbHeight = 264.0f;
 
+- (CGFloat)activeBaseWidth {
+    return _showNumpad ? kFullKbWidth : kCompactKbWidth;
+}
+
 - (instancetype)init {
-    self = [super initWithFrame:CGRectMake(0, 0, kBaseKbWidth, kBaseKbHeight)];
+    self = [super initWithFrame:CGRectMake(0, 0, kFullKbWidth, kBaseKbHeight)];
     if (!self) return nil;
 
     _heldModifiers = [NSMutableSet set];
     _modifierButtons = [NSMutableArray array];
     _normalButtons = [NSMutableArray array];
     _currentScale = [Utils floatingKeyboardScale];
+    _showNumpad = [Utils floatingKeyboardShowNumpad];
 
     self.layer.cornerRadius = 18.0f;
     self.layer.cornerCurve = kCACornerCurveContinuous;
@@ -63,7 +78,7 @@ static const CGFloat kBaseKbHeight = 264.0f;
     [self addSubview:_blurView];
 
     // Header bar (draggable)
-    _headerBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kBaseKbWidth, 34)];
+    _headerBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, kFullKbWidth, 34)];
     [self addSubview:_headerBar];
 
     UIPanGestureRecognizer *dragPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleHeaderDrag:)];
@@ -74,32 +89,53 @@ static const CGFloat kBaseKbHeight = 264.0f;
     grip.backgroundColor = [UIColor colorWithWhite:0.55 alpha:0.6];
     [_headerBar addSubview:grip];
 
-    _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(50, 7, 150, 20)];
-    _titleLabel.text = @"Mac 悬浮全键盘";
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(50, 7, 136, 20)];
+    _titleLabel.text = @"Mac 悬浮键盘";
     _titleLabel.font = [UIFont systemFontOfSize:12.5f weight:UIFontWeightSemibold];
     [_headerBar addSubview:_titleLabel];
 
-    // Scale controls + Switch to system keyboard + Close
-    UIButton *minusBtn = [self createHeaderPill:@"A-" frame:CGRectMake(kBaseKbWidth - 284, 5, 34, 24) action:@selector(decreaseScale)];
-    [_headerBar addSubview:minusBtn];
+    _minusBtn = [self createHeaderPill:@"A-" frame:CGRectZero action:@selector(decreaseScale)];
+    [_headerBar addSubview:_minusBtn];
 
-    _scaleLabel = [[UILabel alloc] initWithFrame:CGRectMake(kBaseKbWidth - 248, 7, 44, 20)];
+    _scaleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _scaleLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5f weight:UIFontWeightMedium];
     _scaleLabel.textAlignment = NSTextAlignmentCenter;
     [_headerBar addSubview:_scaleLabel];
 
-    UIButton *plusBtn = [self createHeaderPill:@"A+" frame:CGRectMake(kBaseKbWidth - 202, 5, 34, 24) action:@selector(increaseScale)];
-    [_headerBar addSubview:plusBtn];
+    _plusBtn = [self createHeaderPill:@"A+" frame:CGRectZero action:@selector(increaseScale)];
+    [_headerBar addSubview:_plusBtn];
 
-    UIButton *switchBtn = [self createHeaderPill:@"系统键盘" frame:CGRectMake(kBaseKbWidth - 158, 5, 76, 24) action:@selector(switchToSystemTapped)];
-    [_headerBar addSubview:switchBtn];
+    _numpadToggleBtn = [self createHeaderPill:@"收起小键盘" frame:CGRectZero action:@selector(toggleNumpadTapped)];
+    [_headerBar addSubview:_numpadToggleBtn];
 
-    UIButton *closeBtn = [self createHeaderPill:@"收起" frame:CGRectMake(kBaseKbWidth - 74, 5, 62, 24) action:@selector(closeTapped)];
-    [_headerBar addSubview:closeBtn];
+    _switchBtn = [self createHeaderPill:@"系统键盘" frame:CGRectZero action:@selector(switchToSystemTapped)];
+    [_headerBar addSubview:_switchBtn];
+
+    _closeBtn = [self createHeaderPill:@"收起" frame:CGRectZero action:@selector(closeTapped)];
+    [_headerBar addSubview:_closeBtn];
 
     [self buildKeys];
+    [self layoutForNumpadVisibility];
     [self refreshTheme];
     return self;
+}
+
+- (void)layoutForNumpadVisibility {
+    CGFloat w = [self activeBaseWidth];
+    self.bounds = CGRectMake(0, 0, w, kBaseKbHeight);
+    _headerBar.frame = CGRectMake(0, 0, w, 34);
+    _blurView.frame = self.bounds;
+    _numpadContainer.hidden = !_showNumpad;
+
+    [_numpadToggleBtn setTitle:(_showNumpad ? @"收起小键盘" : @"显示小键盘") forState:UIControlStateNormal];
+
+    // Right-aligned header controls cleanly fit both 614pt and 792pt widths
+    _closeBtn.frame = CGRectMake(w - 58, 5, 48, 24);
+    _switchBtn.frame = CGRectMake(w - 134, 5, 70, 24);
+    _numpadToggleBtn.frame = CGRectMake(w - 218, 5, 78, 24);
+    _plusBtn.frame = CGRectMake(w - 256, 5, 32, 24);
+    _scaleLabel.frame = CGRectMake(w - 300, 7, 42, 20);
+    _minusBtn.frame = CGRectMake(w - 334, 5, 32, 24);
 }
 
 - (UIButton *)createHeaderPill:(NSString *)title frame:(CGRect)frame action:(SEL)action {
@@ -171,9 +207,12 @@ static const CGFloat kBaseKbHeight = 264.0f;
         }
     }
 
-    // Right side independent Numpad (4 columns x 5 rows)
+    // Right side independent Numpad container (collapsible)
     CGFloat numpadX = 620.0f;
     CGFloat npW = 38.0f;
+    _numpadContainer = [[UIView alloc] initWithFrame:CGRectMake(numpadX - 10.0f, rowY, kFullKbWidth - (numpadX - 10.0f), kBaseKbHeight - rowY)];
+    [self addSubview:_numpadContainer];
+
     NSArray<NSArray<NSDictionary *> *> *numRows = @[
         @[@{@"t":@"~",@"c":@(0xC0)}, @{@"t":@"/",@"c":@(0x6F)}, @{@"t":@"*",@"c":@(0x6A)}, @{@"t":@"-",@"c":@(0x6D)}],
         @[@{@"t":@"7",@"c":@(0x67)}, @{@"t":@"8",@"c":@(0x68)}, @{@"t":@"9",@"c":@(0x69)}, @{@"t":@"+",@"c":@(0x6B)}],
@@ -182,20 +221,19 @@ static const CGFloat kBaseKbHeight = 264.0f;
         @[@{@"t":@"0",@"c":@(0x60),@"w":@(2)}, @{@"t":@".",@"c":@(0x6E)}, @{@"t":@"↵",@"c":@(0x0D)}]
     ];
 
-    // Subtle divider between main keyboard and numpad
-    UIView *div = [[UIView alloc] initWithFrame:CGRectMake(numpadX - 6.0f, rowY + 4, 1.0f, 5 * rowH + 4 * gap - 8)];
+    UIView *div = [[UIView alloc] initWithFrame:CGRectMake(4.0f, 4.0f, 1.0f, 5 * rowH + 4 * gap - 8)];
     div.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.25];
-    [self addSubview:div];
+    [_numpadContainer addSubview:div];
 
     for (NSInteger r = 0; r < numRows.count; r++) {
         NSArray<NSDictionary *> *row = numRows[r];
-        CGFloat x = numpadX;
-        CGFloat y = rowY + r * (rowH + gap);
+        CGFloat x = 10.0f;
+        CGFloat y = r * (rowH + gap);
         for (NSDictionary *k in row) {
             NSInteger span = k[@"w"] ? [k[@"w"] integerValue] : 1;
             CGFloat w = span * npW + (span - 1) * gap;
             UIButton *btn = [self createKeyButtonWithTitle:k[@"t"] keyCode:[k[@"c"] integerValue] isModifier:NO frame:CGRectMake(x, y, w, rowH)];
-            [self addSubview:btn];
+            [_numpadContainer addSubview:btn];
             x += w + gap;
         }
     }
@@ -298,9 +336,10 @@ static const CGFloat kBaseKbHeight = 264.0f;
 }
 
 - (void)applyScale:(float)scale withinBounds:(CGRect)bounds {
+    CGFloat baseW = [self activeBaseWidth];
     float clamped = MAX(0.7f, MIN(1.3f, scale));
     if (bounds.size.width > 0) {
-        float maxFit = (bounds.size.width - 16.0f) / kBaseKbWidth;
+        float maxFit = (bounds.size.width - 16.0f) / baseW;
         clamped = MIN(clamped, MAX(0.45f, maxFit));
     }
     _currentScale = clamped;
@@ -309,9 +348,23 @@ static const CGFloat kBaseKbHeight = 264.0f;
     _scaleLabel.text = [NSString stringWithFormat:@"%d%%", (int)roundf([Utils floatingKeyboardScale] * 100.0f)];
 }
 
+- (void)setShowNumpad:(BOOL)show withinBounds:(CGRect)bounds {
+    _showNumpad = show;
+    [Utils setFloatingKeyboardShowNumpad:show];
+    self.transform = CGAffineTransformIdentity;
+    [self layoutForNumpadVisibility];
+    [self applyScale:[Utils floatingKeyboardScale] withinBounds:bounds];
+}
+
+- (void)toggleNumpadTapped {
+    BOOL next = !_showNumpad;
+    [self setShowNumpad:next withinBounds:self.superview.bounds];
+    if (self.onNumpadToggled) self.onNumpadToggled(next);
+}
+
 - (void)clampCenterWithinBounds:(CGRect)bounds {
     if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
-    CGFloat halfW = (kBaseKbWidth * _currentScale) / 2.0f;
+    CGFloat halfW = ([self activeBaseWidth] * _currentScale) / 2.0f;
     CGFloat halfH = (kBaseKbHeight * _currentScale) / 2.0f;
     CGFloat cx = MAX(halfW + 8, MIN(bounds.size.width - halfW - 8, self.center.x));
     CGFloat cy = MAX(halfH + 8, MIN(bounds.size.height - halfH - 8, self.center.y));
@@ -631,11 +684,13 @@ static const CGFloat kBaseKbHeight = 264.0f;
     Log(LOG_D, @"Closing system keyboard");
     [keyInputField resignFirstResponder];
     isInputingText = false;
+    [self nudgeCursorAwake:NO];
 }
 
 - (void)showFloatingKeyboard {
     [self closeSystemKeyboard];
     [self ensureFloatingKeyboardCreated];
+    [floatingKeyboardView setShowNumpad:[Utils floatingKeyboardShowNumpad] withinBounds:self.bounds];
     [floatingKeyboardView refreshTheme];
     [floatingKeyboardView applyScale:[Utils floatingKeyboardScale] withinBounds:self.bounds];
     floatingKeyboardView.hidden = NO;
@@ -646,6 +701,36 @@ static const CGFloat kBaseKbHeight = 264.0f;
     if (floatingKeyboardView != nil) {
         [floatingKeyboardView releaseAllModifiers];
         floatingKeyboardView.hidden = YES;
+        [self nudgeCursorAwake:NO];
+    }
+}
+
+- (void)setFloatingKeyboardShowNumpad:(BOOL)show {
+    [Utils setFloatingKeyboardShowNumpad:show];
+    if (floatingKeyboardView != nil) {
+        [floatingKeyboardView setShowNumpad:show withinBounds:self.bounds];
+    }
+}
+
+- (void)nudgeCursorAwake:(BOOL)strongShake {
+    if (strongShake) {
+        // Force macOS cursor visible: recenter via absolute position event + shake
+        CGSize videoSize = [self getVideoAreaSize];
+        LiSendMousePositionEvent(videoSize.width / 2.0f, videoSize.height / 2.0f, videoSize.width, videoSize.height);
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+            for (int i = 0; i < 3; i++) {
+                usleep(22 * 1000);
+                LiSendMouseMoveEvent(26, 0);
+                usleep(22 * 1000);
+                LiSendMouseMoveEvent(-26, 0);
+            }
+        });
+    } else {
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+            LiSendMouseMoveEvent(8, 0);
+            usleep(20 * 1000);
+            LiSendMouseMoveEvent(-8, 0);
+        });
     }
 }
 

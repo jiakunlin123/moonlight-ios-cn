@@ -47,6 +47,8 @@ typedef NS_ENUM(int, State) {
 + (void) setKeyboardMode:(NSInteger)mode;
 + (float) floatingKeyboardScale; // 0.7 - 1.3
 + (void) setFloatingKeyboardScale:(float)scale;
++ (BOOL) floatingKeyboardShowNumpad;
++ (void) setFloatingKeyboardShowNumpad:(BOOL)show;
 + (NSInteger) selectedDisplayIndex; // 0: Primary (Desktop), 1: Secondary (Desktop 2)
 + (void) setSelectedDisplayIndex:(NSInteger)index;
 #endif

@@ -43,9 +43,13 @@ enum {
     UISegmentedControl *_displaySelector;
     UILabel *_keyboardModeLabel;
     UISegmentedControl *_keyboardModeSelector;
+    UILabel *_numpadToggleLabel;
+    UISegmentedControl *_numpadToggleSelector;
     UILabel *_floatingKbScaleLabel;
     UILabel *_floatingKbScaleValueLabel;
     UISlider *_floatingKbScaleSlider;
+    UILabel *_qualityPresetLabel;
+    UISegmentedControl *_qualityPresetSelector;
 }
 
 @dynamic overrideUserInterfaceStyle;
@@ -353,19 +357,17 @@ static const int bitrateTable[] = {
     [self.touchModeSelector setSelectedSegmentIndex:currentSettings.absoluteTouchMode ? 1 : 0];
     [self.touchModeSelector addTarget:self action:@selector(touchModeChanged) forControlEvents:UIControlEventValueChanged];
     [self.statsOverlaySelector setSelectedSegmentIndex:currentSettings.statsOverlay ? 1 : 0];
-    [self.optimizeSettingsSelector setSelectedSegmentIndex:currentSettings.optimizeGames ? 1 : 0];
     [self.framePacingSelector setSelectedSegmentIndex:currentSettings.useFramePacing ? 1 : 0];
-    [self.multiControllerSelector setSelectedSegmentIndex:currentSettings.multiController ? 1 : 0];
-    [self.swapABXYButtonsSelector setSelectedSegmentIndex:currentSettings.swapABXYButtons ? 1 : 0];
-    [self.audioOnPCSelector setSelectedSegmentIndex:currentSettings.playAudioOnPC ? 1 : 0];
-    NSInteger onscreenControls = [currentSettings.onscreenControls integerValue];
+    // Renamed to "被控端静音": 0 = 关闭 (playAudioOnPC=YES), 1 = 开启 (playAudioOnPC=NO)
+    [self.audioOnPCSelector removeAllSegments];
+    [self.audioOnPCSelector insertSegmentWithTitle:@"关闭" atIndex:0 animated:NO];
+    [self.audioOnPCSelector insertSegmentWithTitle:@"开启" atIndex:1 animated:NO];
+    [self.audioOnPCSelector setSelectedSegmentIndex:currentSettings.playAudioOnPC ? 0 : 1];
     _lastSelectedResolutionIndex = resolution;
     [self.resolutionSelector setSelectedSegmentIndex:resolution];
     [self.resolutionSelector addTarget:self action:@selector(newResolutionChosen) forControlEvents:UIControlEventValueChanged];
     [self.framerateSelector setSelectedSegmentIndex:framerate];
     [self.framerateSelector addTarget:self action:@selector(updateBitrate) forControlEvents:UIControlEventValueChanged];
-    [self.onscreenControlSelector setSelectedSegmentIndex:onscreenControls];
-    [self.onscreenControlSelector setEnabled:!currentSettings.absoluteTouchMode];
     [self.bitrateSlider setMinimumValue:0];
     [self.bitrateSlider setMaximumValue:(sizeof(bitrateTable) / sizeof(*bitrateTable)) - 1];
     [self.bitrateSlider setValue:[self getSliderValueForBitrate:_bitrate] animated:YES];
@@ -373,6 +375,37 @@ static const int bitrateTable[] = {
     [self updateBitrateText];
     [self updateResolutionDisplayViewText];
     [self applyProStudioThemeAndSensitivityControls];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self syncFromLatestPreferences];
+}
+
+- (void)syncFromLatestPreferences {
+    TemporarySettings *currentSettings = [[[DataManager alloc] init] getSettings];
+    _appearanceSelector.selectedSegmentIndex = [Utils appearanceMode];
+    _displaySelector.selectedSegmentIndex = [Utils selectedDisplayIndex];
+    _keyboardModeSelector.selectedSegmentIndex = [Utils keyboardMode];
+    _numpadToggleSelector.selectedSegmentIndex = [Utils floatingKeyboardShowNumpad] ? 1 : 0;
+    _floatingKbScaleSlider.value = [Utils floatingKeyboardScale];
+
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    float mouseSens = [defaults floatForKey:@"MLMouseSensitivity"];
+    if (mouseSens < 0.5f || mouseSens > 3.0f) mouseSens = 1.0f;
+    float scrollSens = [defaults floatForKey:@"MLScrollSensitivity"];
+    if (scrollSens < 0.5f || scrollSens > 3.0f) scrollSens = 1.0f;
+    _mouseSensitivitySlider.value = mouseSens;
+    _scrollSensitivitySlider.value = scrollSens;
+
+    [self.touchModeSelector setSelectedSegmentIndex:currentSettings.absoluteTouchMode ? 1 : 0];
+    [self.audioOnPCSelector setSelectedSegmentIndex:currentSettings.playAudioOnPC ? 0 : 1];
+    [self.statsOverlaySelector setSelectedSegmentIndex:currentSettings.statsOverlay ? 1 : 0];
+    _bitrate = bitrateTable[[self getSliderValueForBitrate:[currentSettings.bitrate intValue]]];
+    [self.bitrateSlider setValue:[self getSliderValueForBitrate:_bitrate] animated:NO];
+    [self updateBitrateText];
+    [self updateSensitivityLabels];
+    [self refreshSettingsThemeColors];
 }
 
 - (void)refreshSettingsThemeColors {
@@ -419,120 +452,71 @@ static const int bitrateTable[] = {
     }
 }
 
+- (UILabel *)createSectionLabel:(NSString *)title frame:(CGRect)frame {
+    UILabel *lb = [[UILabel alloc] initWithFrame:frame];
+    lb.text = title;
+    lb.font = [UIFont systemFontOfSize:15.0f weight:UIFontWeightMedium];
+    return lb;
+}
+
 - (void)applyProStudioThemeAndSensitivityControls {
-    CGFloat baseX = self.bitrateLabel.frame.origin.x;
-    CGFloat sliderX = self.bitrateSlider.frame.origin.x;
+    CGFloat baseX = 16.0f;
     CGFloat controlWidth = self.bitrateSlider.frame.size.width;
-    if (controlWidth <= 0) {
-        controlWidth = 260;
+    if (controlWidth <= 180) {
+        controlWidth = 280.0f;
     }
 
-    CGFloat minY = CGFLOAT_MAX;
-    for (UIView *sub in self.scrollView.subviews) {
-        if ([sub isKindOfClass:[UILabel class]] ||
-            [sub isKindOfClass:[UISegmentedControl class]] ||
-            [sub isKindOfClass:[UISlider class]] ||
-            sub == self.resolutionDisplayView) {
-            if (sub.frame.origin.y < minY) {
-                minY = sub.frame.origin.y;
-            }
-        }
-    }
-    if (minY == CGFLOAT_MAX) {
-        minY = 20;
+    // Clear legacy Storyboard subviews (removes Optimize Game / Multi-Controller / Swap ABXY / On-Screen Controls cleanly)
+    for (UIView *sub in [self.scrollView.subviews copy]) {
+        [sub removeFromSuperview];
     }
 
-    // Shift legacy controls down to make clean room for Pro Studio header + new controls
-    CGFloat shiftDown = 472.0f;
-    for (UIView *sub in self.scrollView.subviews) {
-        if ([sub isKindOfClass:[UILabel class]] ||
-            [sub isKindOfClass:[UISegmentedControl class]] ||
-            [sub isKindOfClass:[UISlider class]] ||
-            sub == self.resolutionDisplayView) {
-            CGRect f = sub.frame;
-            f.origin.y += shiftDown;
-            sub.frame = f;
-        }
-    }
+    CGFloat y = 20.0f;
+    UIFont *labelFont = [UIFont systemFontOfSize:15.0f weight:UIFontWeightMedium];
 
-    CGFloat y = minY;
-
-    // 1. Header row: "连接设置" + "NN远程 v1.0.0"
+    // 1. Header row: "连接设置" + "NN远程 v1.0.1"
     _settingsHeaderLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth - 110, 28)];
     _settingsHeaderLabel.text = @"连接设置";
     _settingsHeaderLabel.font = [UIFont systemFontOfSize:22.0f weight:UIFontWeightBold];
     [self.scrollView addSubview:_settingsHeaderLabel];
 
-    NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.0";
+    NSString *ver = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"1.0.1";
     _versionBadgeLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX + controlWidth - 110, y + 5, 110, 20)];
     _versionBadgeLabel.text = [NSString stringWithFormat:@"NN远程 v%@", ver];
     _versionBadgeLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0f weight:UIFontWeightMedium];
     _versionBadgeLabel.textAlignment = NSTextAlignmentRight;
     [self.scrollView addSubview:_versionBadgeLabel];
 
-    // 2. Appearance Mode (Follow System / Light / Dark)
+    // 2. Appearance Mode
     y += 44;
-    _appearanceLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 22)];
-    _appearanceLabel.text = @"外观模式";
-    _appearanceLabel.font = self.bitrateLabel.font;
+    _appearanceLabel = [self createSectionLabel:@"外观模式" frame:CGRectMake(baseX, y, controlWidth, 22)];
     [self.scrollView addSubview:_appearanceLabel];
-
-    y += 28;
+    y += 26;
     _appearanceSelector = [[UISegmentedControl alloc] initWithItems:@[@"跟随系统", @"浅色", @"深色"]];
-    _appearanceSelector.frame = CGRectMake(sliderX, y, controlWidth, 30);
+    _appearanceSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
     _appearanceSelector.selectedSegmentIndex = [Utils appearanceMode];
     [_appearanceSelector addTarget:self action:@selector(appearanceModeChanged:) forControlEvents:UIControlEventValueChanged];
     [self.scrollView addSubview:_appearanceSelector];
 
-    // 3. Default Display (Primary / Secondary)
+    // 3. Default Display
     y += 42;
-    _displayLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 22)];
-    _displayLabel.text = @"默认显示器";
-    _displayLabel.font = self.bitrateLabel.font;
+    _displayLabel = [self createSectionLabel:@"默认显示器" frame:CGRectMake(baseX, y, controlWidth, 22)];
     [self.scrollView addSubview:_displayLabel];
-
-    y += 28;
+    y += 26;
     _displaySelector = [[UISegmentedControl alloc] initWithItems:@[@"主屏 (1)", @"副屏 (2)"]];
-    _displaySelector.frame = CGRectMake(sliderX, y, controlWidth, 30);
+    _displaySelector.frame = CGRectMake(baseX, y, controlWidth, 30);
     _displaySelector.selectedSegmentIndex = [Utils selectedDisplayIndex];
     [_displaySelector addTarget:self action:@selector(displaySelectorChanged:) forControlEvents:UIControlEventValueChanged];
     [self.scrollView addSubview:_displaySelector];
 
-    // 4. Keyboard Mode (System / Floating Mac Numpad)
+    // 4. Touch Mode
     y += 42;
-    _keyboardModeLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 22)];
-    _keyboardModeLabel.text = @"键盘方案";
-    _keyboardModeLabel.font = self.bitrateLabel.font;
-    [self.scrollView addSubview:_keyboardModeLabel];
+    [self.scrollView addSubview:[self createSectionLabel:@"触控模式" frame:CGRectMake(baseX, y, controlWidth, 22)]];
+    y += 26;
+    self.touchModeSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    [self.scrollView addSubview:self.touchModeSelector];
 
-    y += 28;
-    _keyboardModeSelector = [[UISegmentedControl alloc] initWithItems:@[@"系统键盘", @"悬浮全键盘"]];
-    _keyboardModeSelector.frame = CGRectMake(sliderX, y, controlWidth, 30);
-    _keyboardModeSelector.selectedSegmentIndex = [Utils keyboardMode];
-    [_keyboardModeSelector addTarget:self action:@selector(keyboardModeChanged:) forControlEvents:UIControlEventValueChanged];
-    [self.scrollView addSubview:_keyboardModeSelector];
-
-    // 5. Floating Keyboard Scale (0.7x - 1.3x)
-    y += 42;
-    _floatingKbScaleLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth - 60, 22)];
-    _floatingKbScaleLabel.text = @"悬浮键盘大小";
-    _floatingKbScaleLabel.font = self.bitrateLabel.font;
-    [self.scrollView addSubview:_floatingKbScaleLabel];
-
-    _floatingKbScaleValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX + controlWidth - 60, y, 60, 22)];
-    _floatingKbScaleValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0f weight:UIFontWeightSemibold];
-    _floatingKbScaleValueLabel.textAlignment = NSTextAlignmentRight;
-    [self.scrollView addSubview:_floatingKbScaleValueLabel];
-
-    y += 28;
-    _floatingKbScaleSlider = [[UISlider alloc] initWithFrame:CGRectMake(sliderX, y, controlWidth, 31)];
-    _floatingKbScaleSlider.minimumValue = 0.7f;
-    _floatingKbScaleSlider.maximumValue = 1.3f;
-    _floatingKbScaleSlider.value = [Utils floatingKeyboardScale];
-    [_floatingKbScaleSlider addTarget:self action:@selector(floatingKbScaleChanged:) forControlEvents:UIControlEventValueChanged];
-    [self.scrollView addSubview:_floatingKbScaleSlider];
-
-    // 6. Mouse & Scroll Sensitivity
+    // 5. Mouse & Scroll Sensitivity
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     float mouseSens = [defaults floatForKey:@"MLMouseSensitivity"];
     if (mouseSens < 0.5f || mouseSens > 3.0f) mouseSens = 1.0f;
@@ -540,45 +524,174 @@ static const int bitrateTable[] = {
     if (scrollSens < 0.5f || scrollSens > 3.0f) scrollSens = 1.0f;
 
     y += 42;
-    _mouseSensitivityLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth - 60, 22)];
-    _mouseSensitivityLabel.text = @"鼠标灵敏度";
-    _mouseSensitivityLabel.font = self.bitrateLabel.font;
+    _mouseSensitivityLabel = [self createSectionLabel:@"鼠标灵敏度" frame:CGRectMake(baseX, y, controlWidth - 60, 22)];
     [self.scrollView addSubview:_mouseSensitivityLabel];
-
     _mouseSensitivityValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX + controlWidth - 60, y, 60, 22)];
     _mouseSensitivityValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0f weight:UIFontWeightSemibold];
     _mouseSensitivityValueLabel.textAlignment = NSTextAlignmentRight;
     [self.scrollView addSubview:_mouseSensitivityValueLabel];
-
-    y += 28;
-    _mouseSensitivitySlider = [[UISlider alloc] initWithFrame:CGRectMake(sliderX, y, controlWidth, 31)];
+    y += 26;
+    _mouseSensitivitySlider = [[UISlider alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 30)];
     _mouseSensitivitySlider.minimumValue = 0.5f;
     _mouseSensitivitySlider.maximumValue = 3.0f;
     _mouseSensitivitySlider.value = mouseSens;
     [_mouseSensitivitySlider addTarget:self action:@selector(mouseSensitivityChanged:) forControlEvents:UIControlEventValueChanged];
     [self.scrollView addSubview:_mouseSensitivitySlider];
 
-    y += 42;
-    _scrollSensitivityLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX, y, controlWidth - 60, 22)];
-    _scrollSensitivityLabel.text = @"滚动灵敏度";
-    _scrollSensitivityLabel.font = self.bitrateLabel.font;
+    y += 40;
+    _scrollSensitivityLabel = [self createSectionLabel:@"滚动灵敏度" frame:CGRectMake(baseX, y, controlWidth - 60, 22)];
     [self.scrollView addSubview:_scrollSensitivityLabel];
-
     _scrollSensitivityValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX + controlWidth - 60, y, 60, 22)];
     _scrollSensitivityValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0f weight:UIFontWeightSemibold];
     _scrollSensitivityValueLabel.textAlignment = NSTextAlignmentRight;
     [self.scrollView addSubview:_scrollSensitivityValueLabel];
-
-    y += 28;
-    _scrollSensitivitySlider = [[UISlider alloc] initWithFrame:CGRectMake(sliderX, y, controlWidth, 31)];
+    y += 26;
+    _scrollSensitivitySlider = [[UISlider alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 30)];
     _scrollSensitivitySlider.minimumValue = 0.5f;
     _scrollSensitivitySlider.maximumValue = 3.0f;
     _scrollSensitivitySlider.value = scrollSens;
     [_scrollSensitivitySlider addTarget:self action:@selector(scrollSensitivityChanged:) forControlEvents:UIControlEventValueChanged];
     [self.scrollView addSubview:_scrollSensitivitySlider];
 
+    // 6. Keyboard Mode + Numpad Toggle + Floating Keyboard Scale
+    y += 42;
+    _keyboardModeLabel = [self createSectionLabel:@"键盘方案" frame:CGRectMake(baseX, y, controlWidth, 22)];
+    [self.scrollView addSubview:_keyboardModeLabel];
+    y += 26;
+    _keyboardModeSelector = [[UISegmentedControl alloc] initWithItems:@[@"系统键盘", @"悬浮全键盘"]];
+    _keyboardModeSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    _keyboardModeSelector.selectedSegmentIndex = [Utils keyboardMode];
+    [_keyboardModeSelector addTarget:self action:@selector(keyboardModeChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:_keyboardModeSelector];
+
+    y += 42;
+    _numpadToggleLabel = [self createSectionLabel:@"显示小数字键盘" frame:CGRectMake(baseX, y, controlWidth, 22)];
+    [self.scrollView addSubview:_numpadToggleLabel];
+    y += 26;
+    _numpadToggleSelector = [[UISegmentedControl alloc] initWithItems:@[@"收起", @"显示"]];
+    _numpadToggleSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    _numpadToggleSelector.selectedSegmentIndex = [Utils floatingKeyboardShowNumpad] ? 1 : 0;
+    [_numpadToggleSelector addTarget:self action:@selector(numpadToggleChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:_numpadToggleSelector];
+
+    y += 42;
+    _floatingKbScaleLabel = [self createSectionLabel:@"悬浮键盘大小" frame:CGRectMake(baseX, y, controlWidth - 60, 22)];
+    [self.scrollView addSubview:_floatingKbScaleLabel];
+    _floatingKbScaleValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(baseX + controlWidth - 60, y, 60, 22)];
+    _floatingKbScaleValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:15.0f weight:UIFontWeightSemibold];
+    _floatingKbScaleValueLabel.textAlignment = NSTextAlignmentRight;
+    [self.scrollView addSubview:_floatingKbScaleValueLabel];
+    y += 26;
+    _floatingKbScaleSlider = [[UISlider alloc] initWithFrame:CGRectMake(baseX, y, controlWidth, 30)];
+    _floatingKbScaleSlider.minimumValue = 0.7f;
+    _floatingKbScaleSlider.maximumValue = 1.3f;
+    _floatingKbScaleSlider.value = [Utils floatingKeyboardScale];
+    [_floatingKbScaleSlider addTarget:self action:@selector(floatingKbScaleChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:_floatingKbScaleSlider];
+
+    // 7. Quick Quality Presets (Fluent / HD / Native)
+    y += 44;
+    _qualityPresetLabel = [self createSectionLabel:@"画质快捷预设" frame:CGRectMake(baseX, y, controlWidth, 22)];
+    [self.scrollView addSubview:_qualityPresetLabel];
+    y += 26;
+    _qualityPresetSelector = [[UISegmentedControl alloc] initWithItems:@[@"流畅 720p", @"高清 1080p", @"原画 全屏"]];
+    _qualityPresetSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    _qualityPresetSelector.selectedSegmentIndex = UISegmentedControlNoSegment;
+    [_qualityPresetSelector addTarget:self action:@selector(qualityPresetChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.scrollView addSubview:_qualityPresetSelector];
+
+    // 8. Resolution + Display View
+    y += 42;
+    [self.scrollView addSubview:[self createSectionLabel:@"分辨率" frame:CGRectMake(baseX, y, controlWidth, 22)]];
+    y += 26;
+    self.resolutionSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    [self.scrollView addSubview:self.resolutionSelector];
+    y += 38;
+    self.resolutionDisplayView.frame = CGRectMake(baseX, y, controlWidth, 34);
+    [self.scrollView addSubview:self.resolutionDisplayView];
+
+    // 9. Frame Rate
+    y += 46;
+    [self.scrollView addSubview:[self createSectionLabel:@"帧率" frame:CGRectMake(baseX, y, controlWidth, 22)]];
+    y += 26;
+    self.framerateSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    [self.scrollView addSubview:self.framerateSelector];
+
+    // 10. Bitrate
+    y += 42;
+    self.bitrateLabel.frame = CGRectMake(baseX, y, controlWidth, 22);
+    self.bitrateLabel.font = labelFont;
+    [self.scrollView addSubview:self.bitrateLabel];
+    y += 26;
+    self.bitrateSlider.frame = CGRectMake(baseX, y, controlWidth, 30);
+    [self.scrollView addSubview:self.bitrateSlider];
+
+    // 11. Video Scaling
+    y += 42;
+    [self.scrollView addSubview:[self createSectionLabel:@"视频缩放" frame:CGRectMake(baseX, y, controlWidth, 22)]];
+    y += 26;
+    self.videoScalingSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    [self.scrollView addSubview:self.videoScalingSelector];
+
+    // 12. Codec
+    y += 42;
+    [self.scrollView addSubview:[self createSectionLabel:@"首选编解码器" frame:CGRectMake(baseX, y, controlWidth, 22)]];
+    y += 26;
+    self.codecSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    [self.scrollView addSubview:self.codecSelector];
+
+    // 13. HDR
+    y += 42;
+    [self.scrollView addSubview:[self createSectionLabel:@"HDR" frame:CGRectMake(baseX, y, controlWidth, 22)]];
+    y += 26;
+    self.hdrSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    [self.scrollView addSubview:self.hdrSelector];
+
+    // 14. Frame Pacing
+    y += 42;
+    [self.scrollView addSubview:[self createSectionLabel:@"帧率控制偏好" frame:CGRectMake(baseX, y, controlWidth, 22)]];
+    y += 26;
+    self.framePacingSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    [self.scrollView addSubview:self.framePacingSelector];
+
+    // 15. Host Mute (renamed from "Play Audio on PC")
+    y += 42;
+    [self.scrollView addSubview:[self createSectionLabel:@"被控端静音" frame:CGRectMake(baseX, y, controlWidth, 22)]];
+    y += 26;
+    self.audioOnPCSelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    [self.scrollView addSubview:self.audioOnPCSelector];
+
+    // 16. Statistics Overlay
+    y += 42;
+    [self.scrollView addSubview:[self createSectionLabel:@"性能统计悬浮窗" frame:CGRectMake(baseX, y, controlWidth, 22)]];
+    y += 26;
+    self.statsOverlaySelector.frame = CGRectMake(baseX, y, controlWidth, 30);
+    [self.scrollView addSubview:self.statsOverlaySelector];
+
+    [self updateResolutionDisplayViewText];
     [self updateSensitivityLabels];
     [self refreshSettingsThemeColors];
+}
+
+- (void)numpadToggleChanged:(UISegmentedControl *)sender {
+    [Utils setFloatingKeyboardShowNumpad:(sender.selectedSegmentIndex == 1)];
+}
+
+- (void)qualityPresetChanged:(UISegmentedControl *)sender {
+    if (sender.selectedSegmentIndex == 0) {
+        [self.resolutionSelector setSelectedSegmentIndex:1]; // 720p
+        _bitrate = 10000;
+    } else if (sender.selectedSegmentIndex == 1) {
+        [self.resolutionSelector setSelectedSegmentIndex:2]; // 1080p
+        _bitrate = 20000;
+    } else if (sender.selectedSegmentIndex == 2) {
+        [self.resolutionSelector setSelectedSegmentIndex:RESOLUTION_TABLE_FULL_INDEX]; // Full
+        _bitrate = 40000;
+    }
+    _lastSelectedResolutionIndex = [self.resolutionSelector selectedSegmentIndex];
+    [self.bitrateSlider setValue:[self getSliderValueForBitrate:_bitrate] animated:YES];
+    [self updateBitrateText];
+    [self updateResolutionDisplayViewText];
 }
 
 - (void)appearanceModeChanged:(UISegmentedControl *)sender {
@@ -895,11 +1008,12 @@ static const int bitrateTable[] = {
         resolutionMode = RESOLUTION_MODE_FULL;
     }
 
-    NSInteger onscreenControls = [self.onscreenControlSelector selectedSegmentIndex];
-    BOOL optimizeGames = [self.optimizeSettingsSelector selectedSegmentIndex] == 1;
-    BOOL multiController = [self.multiControllerSelector selectedSegmentIndex] == 1;
-    BOOL swapABXYButtons = [self.swapABXYButtonsSelector selectedSegmentIndex] == 1;
-    BOOL audioOnPC = [self.audioOnPCSelector selectedSegmentIndex] == 1;
+    NSInteger onscreenControls = 0; // OnScreenControlsLevelOff
+    BOOL optimizeGames = NO;
+    BOOL multiController = NO;
+    BOOL swapABXYButtons = NO;
+    // "被控端静音": index 1 = 开启静音 (playAudioOnPC = NO), index 0 = 关闭静音 (playAudioOnPC = YES)
+    BOOL audioOnPC = ([self.audioOnPCSelector selectedSegmentIndex] == 0);
     uint32_t preferredCodec = [self getChosenCodecPreference];
     BOOL useFramePacing = [self.framePacingSelector selectedSegmentIndex] == 1;
     BOOL absoluteTouchMode = [self.touchModeSelector selectedSegmentIndex] == 1;
