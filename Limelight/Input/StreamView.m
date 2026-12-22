@@ -65,6 +65,10 @@
     [keyInputField setAutocorrectionType:UITextAutocorrectionTypeNo];
     [keyInputField setAutocapitalizationType:UITextAutocapitalizationTypeNone];
     [keyInputField setSpellCheckingType:UITextSpellCheckingTypeNo];
+#if !TARGET_OS_TV
+    keyInputField.inputAssistantItem.leadingBarButtonGroups = @[];
+    keyInputField.inputAssistantItem.trailingBarButtonGroups = @[];
+#endif
     [self addSubview:keyInputField];
     
 #if TARGET_OS_TV
@@ -403,21 +407,8 @@
                 keyInputField.delegate = self;
                 keyInputField.text = @"0";
 #if !TARGET_OS_TV
-                // Prepare the toolbar above the keyboard for more options
-                UIToolbar *customToolbarView = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, 44)];
-                
-                UIBarButtonItem *doneBarButton = [self createButtonWithImageNamed:@"DoneIcon.png" backgroundColor:[UIColor clearColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x00 isToggleable:NO];
-                UIBarButtonItem *windowsBarButton = [self createButtonWithImageNamed:@"WindowsIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x5B isToggleable:YES];
-                UIBarButtonItem *tabBarButton = [self createButtonWithImageNamed:@"TabIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x09 isToggleable:NO];
-                UIBarButtonItem *shiftBarButton = [self createButtonWithImageNamed:@"ShiftIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0xA0 isToggleable:YES];
-                UIBarButtonItem *escapeBarButton = [self createButtonWithImageNamed:@"EscapeIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x1B isToggleable:NO];
-                UIBarButtonItem *controlBarButton = [self createButtonWithImageNamed:@"ControlIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0xA2 isToggleable:YES];
-                UIBarButtonItem *altBarButton = [self createButtonWithImageNamed:@"AltIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0xA4 isToggleable:YES];
-                UIBarButtonItem *deleteBarButton = [self createButtonWithImageNamed:@"DeleteIcon.png" backgroundColor:[UIColor blackColor] target:self action:@selector(toolbarButtonClicked:) keyCode:0x2E isToggleable:NO];
-                UIBarButtonItem *flexibleSpace = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
-                
-                [customToolbarView setItems:[NSArray arrayWithObjects:doneBarButton, windowsBarButton, escapeBarButton, tabBarButton, shiftBarButton, controlBarButton, altBarButton, deleteBarButton, flexibleSpace, nil]];
-                keyInputField.inputAccessoryView = customToolbarView;
+                // Compact macOS-style keyboard accessory bar (fixed 40pt height so buttons never bloat)
+                keyInputField.inputAccessoryView = [self createMacKeyboardAccessoryBar];
 #endif
                 [keyInputField becomeFirstResponder];
                 [keyInputField addTarget:self action:@selector(onKeyboardPressed:) forControlEvents:UIControlEventEditingChanged];
@@ -431,58 +422,164 @@
     }
 }
 
-- (UIBarButtonItem *)createButtonWithImageNamed:(NSString *)imageName backgroundColor:(UIColor *)backgroundColor target:(id)target action:(SEL)action keyCode:(NSInteger)keyCode isToggleable:(BOOL)isToggleable {
-    UIImage *image = [UIImage imageNamed:imageName];
-    UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
-    config.image = image;
-    config.contentInsets = NSDirectionalEdgeInsetsMake(6, 6, 6, 6);
-    config.background.backgroundColor = backgroundColor;
-    config.background.cornerRadius = 10.0;
-    UIButton *button = [UIButton buttonWithConfiguration:config primaryAction:nil];
-    button.frame = CGRectMake(0, 0, 30, 30);
-    button.imageView.contentMode = UIViewContentModeScaleAspectFit;
-    [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
-    objc_setAssociatedObject(button, "keyCode", @(keyCode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(button, "isToggleable", @(isToggleable), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(button, "isOn", @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    UIBarButtonItem *barButton = [[UIBarButtonItem alloc] initWithCustomView:button];
-    return barButton;
+#if !TARGET_OS_TV
+- (UIView *)createMacKeyboardAccessoryBar {
+    CGFloat barHeight = 40.0f;
+    UIInputView *container = [[UIInputView alloc] initWithFrame:CGRectMake(0, 0, self.bounds.size.width, barHeight) inputViewStyle:UIInputViewStyleKeyboard];
+    container.allowsSelfSizing = YES;
+    container.translatesAutoresizingMaskIntoConstraints = NO;
+    [container.heightAnchor constraintEqualToConstant:barHeight].active = YES;
+    container.backgroundColor = [UIColor clearColor];
+
+    UIVisualEffectView *blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    blurView.translatesAutoresizingMaskIntoConstraints = NO;
+    [container addSubview:blurView];
+    [NSLayoutConstraint activateConstraints:@[
+        [blurView.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+        [blurView.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+        [blurView.topAnchor constraintEqualToAnchor:container.topAnchor],
+        [blurView.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
+    ]];
+
+    UIView *topBorder = [[UIView alloc] init];
+    topBorder.translatesAutoresizingMaskIntoConstraints = NO;
+    topBorder.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.15];
+    [container addSubview:topBorder];
+    [NSLayoutConstraint activateConstraints:@[
+        [topBorder.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+        [topBorder.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+        [topBorder.topAnchor constraintEqualToAnchor:container.topAnchor],
+        [topBorder.heightAnchor constraintEqualToConstant:0.5f],
+    ]];
+
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.showsHorizontalScrollIndicator = NO;
+    scroll.showsVerticalScrollIndicator = NO;
+    [container addSubview:scroll];
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+        [scroll.topAnchor constraintEqualToAnchor:container.topAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
+    ]];
+
+    NSArray<NSDictionary *> *items = @[
+        @{@"title": @"完成",  @"code": @(0x00), @"toggle": @NO,  @"width": @(46), @"accent": @YES},
+        @{@"title": @"Esc",  @"code": @(0x1B), @"toggle": @NO,  @"width": @(42)},
+        @{@"title": @"Tab",  @"code": @(0x09), @"toggle": @NO,  @"width": @(42)},
+        @{@"title": @"⌃",    @"code": @(0xA2), @"toggle": @YES, @"width": @(38)},
+        @{@"title": @"⌥",    @"code": @(0xA4), @"toggle": @YES, @"width": @(38)},
+        @{@"title": @"⌘",    @"code": @(0x5B), @"toggle": @YES, @"width": @(42)},
+        @{@"title": @"⇧",    @"code": @(0xA0), @"toggle": @YES, @"width": @(38)},
+        @{@"title": @"Del",  @"code": @(0x2E), @"toggle": @NO,  @"width": @(42)},
+        @{@"title": @"←",    @"code": @(0x25), @"toggle": @NO,  @"width": @(36)},
+        @{@"title": @"↑",    @"code": @(0x26), @"toggle": @NO,  @"width": @(36)},
+        @{@"title": @"↓",    @"code": @(0x28), @"toggle": @NO,  @"width": @(36)},
+        @{@"title": @"→",    @"code": @(0x27), @"toggle": @NO,  @"width": @(36)},
+    ];
+
+    CGFloat x = 8.0f;
+    CGFloat btnHeight = 30.0f;
+    CGFloat y = (barHeight - btnHeight) / 2.0f;
+    CGFloat spacing = 6.0f;
+
+    for (NSDictionary *item in items) {
+        CGFloat w = [item[@"width"] floatValue];
+        NSInteger keyCode = [item[@"code"] integerValue];
+        BOOL isToggleable = [item[@"toggle"] boolValue];
+        BOOL isAccent = [item[@"accent"] boolValue];
+
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+        button.frame = CGRectMake(x, y, w, btnHeight);
+        [button setTitle:item[@"title"] forState:UIControlStateNormal];
+        [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        button.titleLabel.font = [UIFont systemFontOfSize:13.0f weight:UIFontWeightMedium];
+        button.backgroundColor = isAccent
+            ? [UIColor colorWithRed:0.24 green:0.25 blue:0.28 alpha:0.95]
+            : [UIColor colorWithWhite:0.15 alpha:0.95];
+        button.layer.cornerRadius = 7.0f;
+        button.layer.borderWidth = 0.5f;
+        button.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+        button.clipsToBounds = YES;
+
+        [button addTarget:self action:@selector(toolbarButtonClicked:) forControlEvents:UIControlEventTouchUpInside];
+        objc_setAssociatedObject(button, "keyCode", @(keyCode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(button, "isToggleable", @(isToggleable), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(button, "isOn", @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        [scroll addSubview:button];
+        x += w + spacing;
+    }
+
+    scroll.contentSize = CGSizeMake(x + 4.0f, barHeight);
+    return container;
 }
+
+- (char)activeToolbarModifierFlags {
+    char flags = 0;
+    for (NSNumber *keyNum in keysDown) {
+        short code = [keyNum shortValue];
+        if (code == 0x5B) {
+            flags |= MODIFIER_META;
+        } else if (code == 0xA2) {
+            flags |= MODIFIER_CTRL;
+        } else if (code == 0xA4) {
+            flags |= MODIFIER_ALT;
+        } else if (code == 0xA0) {
+            flags |= MODIFIER_SHIFT;
+        }
+    }
+    return flags;
+}
+#endif
 
 - (void)toolbarButtonClicked:(UIButton *)sender {
     BOOL isToggleable = [objc_getAssociatedObject(sender, "isToggleable") boolValue];
     BOOL isOn = [objc_getAssociatedObject(sender, "isOn") boolValue];
-    if (isToggleable){
+    if (isToggleable) {
         isOn = !isOn;
-        // Update the button's appearance based on its new state
-        UIButtonConfiguration *config = sender.configuration;
-        config.background.backgroundColor = isOn ? [UIColor lightGrayColor] : [UIColor blackColor];
-        sender.configuration = config;
+        sender.backgroundColor = isOn
+            ? [UIColor colorWithRed:0.04 green:0.52 blue:1.0 alpha:1.0]
+            : [UIColor colorWithWhite:0.15 alpha:0.95];
     }
-    // Update the new on/off state of the button
     objc_setAssociatedObject(sender, "isOn", @(isOn), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    // Get the keyCode parameter and convert to short for key press event
     short keyCode = [objc_getAssociatedObject(sender, "keyCode") shortValue];
-    // Close keyboard if done button clicked
     if (!keyCode) {
         [keyInputField resignFirstResponder];
         isInputingText = false;
     }
     else {
-        // Send key press event using keyCode parameter, toggle if necessary
-        if (isToggleable){
-            if (isOn){
-                LiSendKeyboardEvent(keyCode, KEY_ACTION_DOWN, 0);
+        if (isToggleable) {
+            if (isOn) {
                 [keysDown addObject:@(keyCode)];
+#if !TARGET_OS_TV
+                char mods = [self activeToolbarModifierFlags];
+#else
+                char mods = 0;
+#endif
+                LiSendKeyboardEvent(keyCode, KEY_ACTION_DOWN, mods);
             } else {
-                LiSendKeyboardEvent(keyCode, KEY_ACTION_UP, 0);
                 [keysDown removeObject:@(keyCode)];
+#if !TARGET_OS_TV
+                char mods = [self activeToolbarModifierFlags];
+#else
+                char mods = 0;
+#endif
+                LiSendKeyboardEvent(keyCode, KEY_ACTION_UP, mods);
             }
         }
         else {
-            LiSendKeyboardEvent(keyCode, KEY_ACTION_DOWN, 0);
-            usleep(50 * 1000);
-            LiSendKeyboardEvent(keyCode, KEY_ACTION_UP, 0);
+#if !TARGET_OS_TV
+            char mods = [self activeToolbarModifierFlags];
+#else
+            char mods = 0;
+#endif
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+                LiSendKeyboardEvent(keyCode, KEY_ACTION_DOWN, mods);
+                usleep(50 * 1000);
+                LiSendKeyboardEvent(keyCode, KEY_ACTION_UP, mods);
+            });
         }
     }
 }
@@ -793,9 +890,16 @@
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
     // This method is called when the "Return" key is pressed.
-    LiSendKeyboardEvent(0x0d, KEY_ACTION_DOWN, 0);
-    usleep(50 * 1000);
-    LiSendKeyboardEvent(0x0d, KEY_ACTION_UP, 0);
+#if !TARGET_OS_TV
+    char toolbarMods = [self activeToolbarModifierFlags];
+#else
+    char toolbarMods = 0;
+#endif
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        LiSendKeyboardEvent(0x0d, KEY_ACTION_DOWN, toolbarMods);
+        usleep(50 * 1000);
+        LiSendKeyboardEvent(0x0d, KEY_ACTION_UP, toolbarMods);
+    });
     return NO;
 }
 
@@ -808,12 +912,17 @@
 
 - (void)onKeyboardPressed:(UITextField *)textField {
     NSString* inputText = textField.text;
+#if !TARGET_OS_TV
+    char toolbarMods = [self activeToolbarModifierFlags];
+#else
+    char toolbarMods = 0;
+#endif
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
         // If the text became empty, we know the user pressed the backspace key.
         if ([inputText isEqual:@""]) {
-            LiSendKeyboardEvent(0x08, KEY_ACTION_DOWN, 0);
+            LiSendKeyboardEvent(0x08, KEY_ACTION_DOWN, toolbarMods);
             usleep(50 * 1000);
-            LiSendKeyboardEvent(0x08, KEY_ACTION_UP, 0);
+            LiSendKeyboardEvent(0x08, KEY_ACTION_UP, toolbarMods);
         } else {
             // Character 0 will be our known sentinel value
             
@@ -859,18 +968,24 @@
 }
 
 - (void)sendLowLevelEvent:(struct KeyEvent)event {
+#if !TARGET_OS_TV
+    char toolbarMods = [self activeToolbarModifierFlags];
+#else
+    char toolbarMods = 0;
+#endif
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        char combinedModifier = event.modifier | toolbarMods;
         // When we want to send a modified key (like uppercase letters) we need to send the
         // modifier ("shift") seperately from the key itself.
         if (event.modifier != 0) {
-            LiSendKeyboardEvent(event.modifierKeycode, KEY_ACTION_DOWN, event.modifier);
+            LiSendKeyboardEvent(event.modifierKeycode, KEY_ACTION_DOWN, combinedModifier);
         }
         // Let the host know these are not (necessarily) normalized to US English scancodes
-        LiSendKeyboardEvent2(event.keycode, KEY_ACTION_DOWN, event.modifier, SS_KBE_FLAG_NON_NORMALIZED);
+        LiSendKeyboardEvent2(event.keycode, KEY_ACTION_DOWN, combinedModifier, SS_KBE_FLAG_NON_NORMALIZED);
         usleep(50 * 1000);
-        LiSendKeyboardEvent2(event.keycode, KEY_ACTION_UP, event.modifier, SS_KBE_FLAG_NON_NORMALIZED);
+        LiSendKeyboardEvent2(event.keycode, KEY_ACTION_UP, combinedModifier, SS_KBE_FLAG_NON_NORMALIZED);
         if (event.modifier != 0) {
-            LiSendKeyboardEvent(event.modifierKeycode, KEY_ACTION_UP, event.modifier);
+            LiSendKeyboardEvent(event.modifierKeycode, KEY_ACTION_UP, toolbarMods);
         }
     });
 }

@@ -204,25 +204,9 @@ static const CGFloat MIN_EXIT_SWIPE_DISTANCE = 100;
                                                object: nil];
 #endif
     
-    // Only enable scroll and zoom in absolute touch mode
-    if (_settings.absoluteTouchMode) {
-        _scrollView = [[UIScrollView alloc] initWithFrame:self.view.frame];
-#if !TARGET_OS_TV
-        [_scrollView.panGestureRecognizer setMinimumNumberOfTouches:2];
-#endif
-        [_scrollView setShowsHorizontalScrollIndicator:NO];
-        [_scrollView setShowsVerticalScrollIndicator:NO];
-        [_scrollView setDelegate:self];
-        [_scrollView setMaximumZoomScale:10.0f];
-        
-        // Add StreamView inside a UIScrollView for absolute mode
-        [_scrollView addSubview:_streamView];
-        [self.view addSubview:_scrollView];
-    }
-    else {
-        // Add StreamView directly in relative mode
-        [self.view addSubview:_streamView];
-    }
+    // Add StreamView directly in both relative and absolute modes so 2-finger tap/scroll
+    // gestures reach AbsoluteTouchHandler instead of being intercepted by UIScrollView.
+    [self.view addSubview:_streamView];
     
     [self.view addSubview:_stageLabel];
     [self.view addSubview:_spinner];
