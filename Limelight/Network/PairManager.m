@@ -1,0 +1,240 @@
+//
+//  PairManager.m
+//  Moonlight
+//
+//  Created by Diego Waxemberg on 10/19/14.
+//  Copyright (c) 2014 Moonlight Stream. All rights reserved.
+//
+
+#import "PairManager.h"
+#import "CryptoManager.h"
+#import "HttpResponse.h"
+#import "HttpRequest.h"
+#import "ServerInfoResponse.h"
+
+#include "Limelight.h"
+
+@implementation PairManager {
+    HttpManager* _httpManager;
+    NSData* _clientCert;
+    id<PairCallback> _callback;
+}
+
+- (id) initWithManager:(HttpManager*)httpManager clientCert:(NSData*)clientCert callback:(id<PairCallback>)callback {
+    self = [super init];
+    _httpManager = httpManager;
+    _clientCert = clientCert;
+    _callback = callback;
+    return self;
+}
+
+- (void) main {
+    // We have to call startPairing before calling any other _callback functions
+    NSString* PIN = [self generatePIN];
+    [_callback startPairing:PIN];
+    if (PIN == nil) {
+        [_callback pairFailed:@"Failed to generate PIN"];
+        return;
+    }
+    
+    ServerInfoResponse* serverInfoResp = [[ServerInfoResponse alloc] init];
+    [_httpManager executeRequestSynchronously:[HttpRequest requestForResponse:serverInfoResp withUrlRequest:[_httpManager newServerInfoRequest:false]
+                                               fallbackError:401 fallbackRequest:[_httpManager newHttpServerInfoRequest]]];
+    if ([serverInfoResp isStatusOk]) {
+        if (![[serverInfoResp getStringTag:@"PairStatus"] isEqual:@"1"]) {
+            NSString* appversion = [serverInfoResp getStringTag:@"appversion"];
+            if (appversion == nil || [appversion length] == 0) {
+                [_callback pairFailed:@"Missing XML element"];
+                return;
+            }
+            [self initiatePairWithPin:PIN forAppVersion:appversion withState:[serverInfoResp getStringTag:@"state"]];
+        } else {
+            [_callback alreadyPaired];
+        }
+    }
+    else {
+        [_callback pairFailed:serverInfoResp.statusMessage];
+    }
+}
+
+- (void) finishPairing:(UIBackgroundTaskIdentifier)bgId withError:(NSString*)errorMsg {
+    if (bgId != UIBackgroundTaskInvalid) {
+        [[UIApplication sharedApplication] endBackgroundTask:bgId];
+    }
+    
+    [_callback pairFailed:errorMsg];
+}
+
+- (void) finishPairing:(UIBackgroundTaskIdentifier)bgId withSuccess:(NSData*)derCertBytes {
+    if (bgId != UIBackgroundTaskInvalid) {
+        [[UIApplication sharedApplication] endBackgroundTask:bgId];
+    }
+    
+    [_callback pairSuccessful:derCertBytes];
+}
+
+// All codepaths must call finishPairing exactly once before returning!
+- (void) initiatePairWithPin:(NSString*)PIN forAppVersion:(NSString*)appVersion withState:(NSString*)state {
+    Log(LOG_I, @"Pairing with server version %@ in state %@", appVersion, state);
+    
+    // Start a background task to help prevent the app from being killed
+    // while pairing is in progress.
+    UIBackgroundTaskIdentifier bgId = [[UIApplication sharedApplication] beginBackgroundTaskWithName:@"Pairing PC" expirationHandler:^{
+        Log(LOG_W, @"Background pairing time has expired!");
+    }];
+
+    NSData* clientKeyData = [CryptoManager readKeyFromFile];
+    NSString* clientCertPem = _clientCert != nil ? [[NSString alloc] initWithData:_clientCert encoding:NSUTF8StringEncoding] : nil;
+    NSString* clientKeyPem = clientKeyData != nil ? [[NSString alloc] initWithData:clientKeyData encoding:NSUTF8StringEncoding] : nil;
+    if (clientCertPem == nil || clientKeyPem == nil) {
+        [self finishPairing:bgId withError:@"无法加载客户端证书或密钥"];
+        return;
+    }
+
+    __block NSString* deviceName = nil;
+    if ([NSThread isMainThread]) {
+        deviceName = [UIDevice currentDevice].name;
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            deviceName = [UIDevice currentDevice].name;
+        });
+    }
+    
+    // The device name must be suitably escaped for inclusion in a URL query parameter
+    NSCharacterSet* allowedCharacters = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    NSString* encodedDeviceName = [deviceName stringByAddingPercentEncodingWithAllowedCharacters:allowedCharacters];
+
+    [_httpManager setUseTrueUid:(state != nil && ![state containsString:@"MJOLNIR"])];
+
+    PAIRING_CONFIG config = { 0 };
+    config.pin = [PIN UTF8String];
+    config.clientCertPem = [clientCertPem UTF8String];
+    config.clientKeyPem = [clientKeyPem UTF8String];
+    config.uniqueId = [[_httpManager uniqueId] UTF8String];
+    config.clientDeviceName = [encodedDeviceName UTF8String];
+    config.appVersion = [appVersion UTF8String];
+
+    PPAIRING_CONTEXT ctx = LiAllocatePairingContext(&config);
+    if (ctx == NULL) {
+        [self finishPairing:bgId withError:@"初始化配对失败"];
+        return;
+    }
+
+    NSData* prevBody = nil;
+    NSData* unverifiedServerCert = nil;
+    NSString* transportError = nil;
+    int status = LI_PS_FAILED;
+
+    while (true) {
+        PHTTP_REQUEST_DATA req = NULL;
+        const uint8_t* prevBodyPtr = prevBody != nil && [prevBody length] > 0 ? (const uint8_t*)[prevBody bytes] : NULL;
+        status = LiNextPairingStep(ctx, &req, prevBodyPtr, prevBody != nil ? (size_t)[prevBody length] : 0);
+        if (status != LI_PS_SEND_REQ || req == NULL) {
+            if (req != NULL) {
+                LiFreeHttpRequestData(req);
+            }
+            break;
+        }
+
+        prevBody = nil;
+
+        if (req->unverifiedCertPem != NULL) {
+            NSData* certPemData = [NSData dataWithBytes:req->unverifiedCertPem length:strlen(req->unverifiedCertPem)];
+            unverifiedServerCert = [CryptoManager pemToDer:certPemData];
+            if (unverifiedServerCert == nil) {
+                Log(LOG_E, @"Failed to parse plaincert");
+                if (transportError == nil) {
+                    transportError = @"Server certificate invalid";
+                }
+                LiFreeHttpRequestData(req);
+                continue;
+            }
+        }
+
+        if (req->useHttps && unverifiedServerCert == nil) {
+            Log(LOG_E, @"Missing unverified server certificate for HTTPS pairing request");
+            if (transportError == nil) {
+                transportError = @"Server certificate missing";
+            }
+            LiFreeHttpRequestData(req);
+            continue;
+        }
+
+        NSString* path = req->path != NULL ? [NSString stringWithUTF8String:req->path] : nil;
+        NSString* query = req->query != NULL ? [NSString stringWithUTF8String:req->query] : nil;
+        NSData* postBody = req->postBody != NULL ? [NSData dataWithBytes:req->postBody length:req->postBodyLength] : nil;
+        NSString* contentType = req->contentType != NULL ? [NSString stringWithUTF8String:req->contentType] : nil;
+        BOOL useHttps = req->useHttps;
+        uint32_t timeoutMs = req->timeoutMs;
+        LiFreeHttpRequestData(req);
+
+        NSError* reqError = nil;
+        NSData* respData = [_httpManager executeRawRequestWithPath:path
+                                                             query:query
+                                                          useHttps:useHttps
+                                                          postBody:postBody
+                                                       contentType:contentType
+                                                         timeoutMs:timeoutMs
+                                                        pinnedCert:(useHttps ? unverifiedServerCert : nil)
+                                                             error:&reqError];
+        if (respData == nil) {
+            if (transportError == nil && reqError != nil) {
+                transportError = [reqError localizedDescription];
+            }
+            continue;
+        }
+
+        prevBody = respData;
+    }
+
+    LiFreePairingContext(ctx);
+
+    switch (status) {
+        case LI_PS_OK:
+            if (unverifiedServerCert == nil) {
+                [self finishPairing:bgId withError:@"缺少服务端证书"];
+            } else {
+                [self finishPairing:bgId withSuccess:unverifiedServerCert];
+            }
+            break;
+        case LI_PS_INCORRECT_PIN:
+            [self finishPairing:bgId withError:@"PIN 码错误"];
+            break;
+        case LI_PS_ALREADY_IN_PROGRESS:
+            [self finishPairing:bgId withError:@"已有另一台设备正在配对中。"];
+            break;
+        case LI_PS_CRYPTO_ERROR:
+            [self finishPairing:bgId withError:@"加密校验出错，配对失败"];
+            break;
+        case LI_PS_INVALID_RESP:
+            [self finishPairing:bgId withError:@"服务端返回数据无效"];
+            break;
+        case LI_PS_MISSING_RESP:
+            [self finishPairing:bgId withError:(transportError != nil ? transportError : @"服务端无响应")];
+            break;
+        case LI_PS_SERVER_ERROR:
+            // GFE does not allow pairing while a server is busy, but Sunshine does. We give it a try and display the busy error if it fails.
+            if ([state containsString:@"MJOLNIR"] && [state hasSuffix:@"_SERVER_BUSY"]) {
+                [self finishPairing:bgId withError:@"主机上仍有未结束的串流会话，请先退出后再重新配对。"];
+            } else {
+                [self finishPairing:bgId withError:@"主机拒绝了本次配对请求。"];
+            }
+            break;
+        case LI_PS_FAILED:
+        default:
+            [self finishPairing:bgId withError:@"配对失败"];
+            break;
+    }
+}
+
+- (NSString*) generatePIN {
+    char* pin = LiGeneratePairingPin();
+    if (pin == NULL) {
+        return nil;
+    }
+    NSString* PIN = [NSString stringWithUTF8String:pin];
+    LiFreePairingPin(pin);
+    return PIN;
+}
+
+@end
